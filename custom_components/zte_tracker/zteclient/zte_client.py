@@ -12,7 +12,7 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 import warnings
 import xml.etree.ElementTree as ET
 
@@ -146,6 +146,10 @@ _MODELS["H6745V3"] = {
     # WAN_internet, so pick the Connected one. Opt-in per model.
     "prefer_connected_wan": True,
     "tag_wan_traffic_data": "eth_sfp_interface_status_lua.lua",
+    # topo_lua.lua lists only the mesh nodes here; each agent's clients come
+    # from a second request, see _fetch_agent_clients (#135).
+    "topo_data_tag": "topo_lua.lua",
+    "topo_agent_clients": True,
 }
 # Distinct model, not a plain F6640 alias: only confirmed F680 units expose
 # parental-control data in firewall_parentctrl_lua.lua, so probing and switch
@@ -985,7 +989,10 @@ class zteClient:
                 return None
 
             data = json.loads(text)
-            devices = self._parse_topology_json(data)
+            if self.paths.get("topo_agent_clients"):
+                devices = self._fetch_agent_clients(topo_tag, data)
+            else:
+                devices = self._parse_topology_json(data)
             if devices:
                 _LOGGER.info("Topology returned %d mesh devices (inline)", len(devices))
                 self._topo_failures = 0
@@ -1007,6 +1014,91 @@ class zteClient:
             self._topo_failures = failures + 1
             self._topo_last_fail = time.time()
             return None
+
+    def _fetch_agent_clients(
+        self, topo_tag: str, data: dict
+    ) -> list[dict[str, Any]] | None:
+        """Fetch the clients of every mesh agent (H6745V3, #135).
+
+        ``topo_lua.lua`` answers ``controllerData`` plus ``agentlay1``,
+        ``agentlay2``, ... with one entry per agent and no clients. Each agent
+        is then asked for its own clients, as the Web UI does::
+
+            topo_lua.lua&ParentID=<agent MAC>&Action=GetTopoData
+            -> {"lan": {...}, "wlan2G": {...}, "wlan5G": {...}, "master": {...}}
+
+        Returns None unless every agent answered, so a failed agent never
+        leaves its clients labelled as the controller's.
+        """
+        controller = data.get("controllerData")
+        controller_name = (
+            controller.get("DeviceName") if isinstance(controller, dict) else None
+        ) or "Controller"
+
+        agents = [
+            agent
+            for key in sorted(data)
+            if key.startswith("agentlay") and isinstance(data[key], list)
+            for agent in data[key]
+            if isinstance(agent, dict) and agent.get("MacAddr")
+        ]
+        if not agents:
+            return None
+
+        devices: list[dict[str, Any]] = []
+        for agent in agents:
+            agent_mac = str(agent["MacAddr"])
+            r = self.session.get(
+                f"{self.base_url}/?_type=menuData&_tag={topo_tag}"
+                f"&ParentID={quote(agent_mac, safe=':')}&Action=GetTopoData"
+                f"&_={self.get_guid()}",
+                verify=self.verify_ssl,
+                timeout=10,
+            )
+            self.log_request(r)
+            text = r.text
+            if "SessionTimeout" in text or "<html" in text[:500].lower():
+                _LOGGER.debug("Topology agent clients: error response")
+                return None
+            sections = json.loads(text)
+            if not isinstance(sections, dict) or not any(
+                k in sections for k in ("lan", "wlan2G", "wlan5G")
+            ):
+                _LOGGER.debug("Topology agent clients: unexpected response")
+                return None
+            node = agent.get("DeviceName") or agent.get("instID") or agent_mac
+
+            for section, network_type, default_access in (
+                ("lan", "LAN", "0"),
+                ("wlan2G", "WLAN", "1"),
+                ("wlan5G", "WLAN", "2"),
+            ):
+                clients = sections.get(section)
+                if not isinstance(clients, dict):
+                    continue
+                for entry in clients.values():
+                    # MGET_INST_NUM and other non-client entries are not dicts
+                    if not isinstance(entry, dict) or not entry.get("MacAddr"):
+                        continue
+                    devices.append(
+                        {
+                            "MACAddress": str(entry["MacAddr"]).upper(),
+                            "HostName": entry.get("HostName", ""),
+                            "IPAddress": entry.get("IpAddr", ""),
+                            "Active": True,
+                            "IconType": "",
+                            "NetworkType": network_type,
+                            "_AccessType": str(entry.get("AccessType", default_access)),
+                            "Port": entry.get("Essid", ""),
+                            "LinkTime": "",
+                            "ConnectTime": "",
+                            "MeshNode": node,
+                            "_MeshOverlay": True,
+                            "_ControllerNode": controller_name,
+                        }
+                    )
+
+        return devices if devices else None
 
     def _parse_topology_json(self, data: dict) -> list[dict[str, Any]] | None:
         """Parse mesh topology JSON into the standard device list format.

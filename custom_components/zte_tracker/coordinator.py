@@ -297,6 +297,9 @@ class ZteDataCoordinator(DataUpdateCoordinator):
 
         Only replaces legacy list if topology has at least as many devices.
         """
+        if topo_devices and all(d.get("_MeshOverlay") for d in topo_devices):
+            return self._overlay_mesh_nodes(topo_devices, legacy_devices)
+
         # Safety: don't replace if topology returned fewer devices
         if len(topo_devices) < len(legacy_devices):
             _LOGGER.warning(
@@ -336,6 +339,51 @@ class ZteDataCoordinator(DataUpdateCoordinator):
             len(legacy_devices),
         )
         return topo_devices
+
+    def _overlay_mesh_nodes(
+        self,
+        agent_devices: list[dict[str, Any]],
+        legacy_devices: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Label the legacy list with mesh nodes (H6745V3, #135).
+
+        The per-agent topology lists only the agents' clients, so the legacy
+        list stays the base: agent clients get their agent as MeshNode, the
+        agent clients it misses are added, every other device belongs to the
+        controller.
+        """
+        agent_by_mac = {d["MACAddress"].upper(): d for d in agent_devices}
+        controller = agent_devices[0].get("_ControllerNode", "")
+
+        merged: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for device in legacy_devices:
+            mac = str(device.get("MACAddress", "")).upper()
+            seen.add(mac)
+            agent_device = agent_by_mac.get(mac)
+            merged.append(
+                {
+                    **device,
+                    "MeshNode": agent_device["MeshNode"] if agent_device else controller,
+                }
+            )
+        for mac, agent_device in agent_by_mac.items():
+            if mac not in seen:
+                merged.append(
+                    {
+                        k: v
+                        for k, v in agent_device.items()
+                        if k not in ("_MeshOverlay", "_ControllerNode")
+                    }
+                )
+
+        _LOGGER.info(
+            "Mesh topology: %d agent clients on %d devices (%d from legacy)",
+            len(agent_by_mac),
+            len(merged),
+            len(legacy_devices),
+        )
+        return merged
 
     def _merge_device_data(self, new_devices: list[dict[str, Any]]) -> dict[str, Any]:
         """Merge new device data with cached data for better stability."""

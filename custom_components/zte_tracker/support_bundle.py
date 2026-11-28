@@ -33,6 +33,8 @@ WALK_DEADLINE = 120
 FIXED_PROBES: dict[str, tuple[str, str]] = {
     "device_info": ("menuData", "devmgr_statusmgr_lua.lua"),
     "device_info_view": ("menuView", "statusMgr&Menu3Location=0"),
+    # view first: topo_lua.lua answers SessionTimeout on H6745V3 without it (#135)
+    "topology_view": ("menuView", "mmTopology&Menu3Location=0"),
     "topology": ("menuData", "topo_lua.lua"),
     "lan_view": ("menuView", "localNetStatus"),
     "wan_sfp_view": ("menuView", "ethSfpWanStatus&Menu3Location=0"),

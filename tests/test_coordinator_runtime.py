@@ -177,6 +177,40 @@ def test_enrich_topology_merges_ports_and_ssids(mock_hass) -> None:
     assert merged[1]["Port"] == "SSID1"
 
 
+def test_enrich_topology_overlay_labels_legacy_devices(mock_hass) -> None:
+    """H6745V3 (#135): agent clients get their agent, the rest the controller."""
+    coordinator = _make_coordinator(mock_hass, _entry(), _client())
+    legacy_devices = [
+        {"MACAddress": "AA:AA", "Port": "SSID1"},
+        {"MACAddress": "bb:bb", "Port": "SSID1"},
+    ]
+    overlay = [
+        {
+            "MACAddress": "BB:BB",
+            "MeshNode": "ZTE:AGENT",
+            "_MeshOverlay": True,
+            "_ControllerNode": "ZTE:CTRL",
+        },
+        {
+            "MACAddress": "CC:CC",
+            "HostName": "only-on-agent",
+            "MeshNode": "ZTE:AGENT",
+            "_MeshOverlay": True,
+            "_ControllerNode": "ZTE:CTRL",
+        },
+    ]
+
+    merged = coordinator._enrich_topology(overlay, legacy_devices)
+
+    assert [(d["MACAddress"], d["MeshNode"]) for d in merged] == [
+        ("AA:AA", "ZTE:CTRL"),
+        ("bb:bb", "ZTE:AGENT"),
+        ("CC:CC", "ZTE:AGENT"),
+    ]
+    assert merged[0]["Port"] == "SSID1"
+    assert not any("_MeshOverlay" in d or "_ControllerNode" in d for d in merged)
+
+
 @pytest.mark.asyncio
 async def test_async_update_data_returns_cached_paused_state(mock_hass) -> None:
     """Paused scans should expose cached devices without touching the router."""

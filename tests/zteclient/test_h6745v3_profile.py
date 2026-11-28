@@ -8,6 +8,7 @@ into ``prefer_connected_wan`` so the Connected instance is picked instead of
 other model.
 """
 
+import json
 from unittest import TestCase
 from unittest.mock import MagicMock
 
@@ -187,3 +188,121 @@ class TestH6745V3Profile(TestCase):
 
         self.assertEqual(client.session.get.call_count, 1)
         self.assertEqual([d["MACAddress"] for d in devices], ["AA:BB:CC:DD:EE:09"])
+
+
+# #135: topo_lua.lua lists only the nodes; the clients of each agent come from
+# a second request (ParentID=<agent MAC>&Action=GetTopoData).
+TOPO_NODES = {
+    "controllerData": {"instID": "MESH.CONTROLLER", "DeviceName": "ZTE:H6745 V3"},
+    "agentlay1": [
+        {
+            "instID": "MESH.AGENT1",
+            "MacAddr": "02:00:00:00:00:02",
+            "DeviceName": "ZTE:H6701V11",
+            "accdevCount": 3,
+        }
+    ],
+    "agentlay2": [],
+}
+TOPO_AGENT_CLIENTS = {
+    "lan": {"MGET_INST_NUM": 0},
+    "master": {"instID": "02:00:00:00:00:02"},
+    "wlan2G": {
+        "1": {
+            "MacAddr": "02:00:00:00:02:01",
+            "HostName": "client-24g-01",
+            "IpAddr": "192.0.2.201",
+            "AccessType": "1",
+            "Essid": "TestNet_2.4",
+        },
+        "MGET_INST_NUM": 1,
+    },
+    "wlan5G": {
+        "1": {
+            "MacAddr": "02:00:00:00:01:01",
+            "HostName": "client-5g-01",
+            "IpAddr": "192.0.2.101",
+            "AccessType": "2",
+            "Essid": "TestNet_5.0",
+        },
+        "2": {"MacAddr": "", "HostName": "no-mac"},
+        "MGET_INST_NUM": 2,
+    },
+}
+
+
+class TestH6745V3MeshTopology(TestCase):
+    def setUp(self):
+        self.cls = _load_client()
+
+    def _client(self, model="H6745V3"):
+        client = self.cls("192.168.1.1", "admin", "pw", model)
+        client.session = MagicMock()
+        return client
+
+    def test_profile_opts_into_agent_clients(self):
+        p = self.cls("192.168.1.1", "admin", "pw", "H6745V3").paths
+        self.assertEqual(p["topo_data_tag"], "topo_lua.lua")
+        self.assertTrue(p["topo_agent_clients"])
+
+    def test_other_models_do_not_get_the_flag(self):
+        for model in ("H6745", "H288A", "F6640", "F6600P", "F6745Q"):
+            p = self.cls("192.168.1.1", "admin", "pw", model).paths
+            self.assertFalse(p.get("topo_agent_clients"), model)
+
+    def test_view_then_nodes_then_each_agent(self):
+        client = self._client()
+        client.session.get.side_effect = [
+            _response(),
+            _response(json.dumps(TOPO_NODES)),
+            _response(json.dumps(TOPO_AGENT_CLIENTS)),
+        ]
+
+        devices = client._try_topology()
+
+        urls = [c.args[0] for c in client.session.get.call_args_list]
+        self.assertIn("_tag=mmTopology&Menu3Location=0", urls[0])
+        self.assertIn("_type=menuData&_tag=topo_lua.lua&_=", urls[1])
+        self.assertIn(
+            "_tag=topo_lua.lua&ParentID=02:00:00:00:00:02&Action=GetTopoData", urls[2]
+        )
+        self.assertEqual(
+            [(d["MACAddress"], d["NetworkType"], d["Port"], d["MeshNode"]) for d in devices],
+            [
+                ("02:00:00:00:02:01", "WLAN", "TestNet_2.4", "ZTE:H6701V11"),
+                ("02:00:00:00:01:01", "WLAN", "TestNet_5.0", "ZTE:H6701V11"),
+            ],
+        )
+        self.assertEqual(devices[0]["_ControllerNode"], "ZTE:H6745 V3")
+        self.assertEqual(client._topo_failures, 0)
+
+    def test_failed_agent_request_discards_everything(self):
+        client = self._client()
+        client.session.get.side_effect = [
+            _response(),
+            _response(json.dumps(TOPO_NODES)),
+            _response("<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>"),
+        ]
+
+        self.assertIsNone(client._try_topology())
+        self.assertEqual(client.session.get.call_count, 3)
+        self.assertEqual(client._topo_failures, 1)
+
+    def test_agent_reply_without_client_sections_is_a_failure(self):
+        client = self._client()
+        client.session.get.side_effect = [
+            _response(),
+            _response(json.dumps(TOPO_NODES)),
+            _response(json.dumps({"IF_ERRORSTR": "SUCC", "IF_ERRORID": -1})),
+        ]
+
+        self.assertIsNone(client._try_topology())
+        self.assertEqual(client._topo_failures, 1)
+
+    def test_no_agents_returns_none(self):
+        client = self._client()
+        nodes = {"controllerData": {"instID": "MESH.CONTROLLER"}, "agentlay1": []}
+        client.session.get.side_effect = [_response(), _response(json.dumps(nodes))]
+
+        self.assertIsNone(client._try_topology())
+        self.assertEqual(client.session.get.call_count, 2)
