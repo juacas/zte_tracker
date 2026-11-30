@@ -271,6 +271,41 @@ def test_get_lan_devices_uses_menu_view_and_reports_failures() -> None:
     assert "Failed to get LAN devices" in client.statusmsg
 
 
+def test_get_lan_devices_survives_failing_context_request() -> None:
+    """SR7110/E2631 answer 404 on the localNetStatus context request (#137), the LAN table must still be read."""
+    client = _make_client("SR7110")
+    client.session = MagicMock()
+    client.parse_devices = Mock(return_value=[{"MACAddress": "AA"}])
+    not_found = _response(status_code=404)
+    not_found.raise_for_status = Mock(side_effect=requests.HTTPError("404"))
+    client.session.get.side_effect = [not_found, _response(text="<xml/>")]
+
+    assert client.get_lan_devices() == [{"MACAddress": "AA"}]
+    assert client.statusmsg == "OK"
+    client.parse_devices.assert_called_once_with("<xml/>", "OBJ_LAN_INFO_ID", "LAN")
+    assert "_tag=localnet_lan_info_lua" in client.session.get.call_args_list[1].args[0]
+
+
+def test_get_lan_devices_still_fails_when_lan_table_fails_too() -> None:
+    """A failing context request must not hide a failing LAN table: no devices, so the caller keeps its cache."""
+    client = _make_client("SR7110")
+    client.session = MagicMock()
+    bad = _response(status_code=404)
+    bad.raise_for_status = Mock(side_effect=requests.HTTPError("404"))
+    client.session.get.side_effect = [bad, bad]
+    assert client.get_lan_devices() is None
+    assert "Failed to get LAN devices" in client.statusmsg
+
+    expired = '<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>'
+    client.session.get.side_effect = [bad, _response(text=expired)]
+    assert client.get_lan_devices() is None
+    assert "SessionTimeout" in client.statusmsg
+
+    client.session.get.side_effect = [requests.Timeout("slow"), _response(text="<xml/>")]
+    assert client.get_lan_devices() is None
+    assert client.session.get.call_count == 5
+
+
 def test_get_wifi_devices_tries_direct_then_falls_back() -> None:
     """WiFi fetches should retry with the setup request when needed."""
     client = _make_client()
@@ -284,6 +319,12 @@ def test_get_wifi_devices_tries_direct_then_falls_back() -> None:
 
     assert client.get_wifi_devices() == [{"MACAddress": "AA"}]
     assert client.statusmsg == "OK"
+
+    not_found = _response(status_code=404)
+    not_found.raise_for_status = Mock(side_effect=requests.HTTPError("404"))
+    client.session.get.side_effect = [RuntimeError("fail"), not_found, _response(text="<xml/>")]
+    assert client.get_wifi_devices() == [{"MACAddress": "AA"}]
+    assert client.session.get.call_count == 6
 
     client.session = None
     assert client.get_wifi_devices() is None
