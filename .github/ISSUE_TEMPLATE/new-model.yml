@@ -36,7 +36,7 @@ body:
     id: setup_error
     attributes:
       label: If you could not install it, what did Home Assistant say?
-      description: Adding the integration fails if no known endpoint returns devices, so an unsupported model often cannot get far enough to run the export.
+      description: Adding the integration fails if no known endpoint returns devices, so an unsupported model often cannot get far enough to run the export. In that case also list the login requests your browser makes, see https://github.com/juacas/zte_tracker/blob/master/docs/troubleshooting.md#setup-fails-on-an-unsupported-model
       placeholder: Connected but could not retrieve device data.
 
   - type: textarea

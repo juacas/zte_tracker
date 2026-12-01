@@ -22,7 +22,15 @@
 
 **My model is not listed, or a device list is empty**
 
-Export a [support bundle](services.md#zte_trackerexport_support_bundle) and open a [new model issue](https://github.com/juacas/zte_tracker/issues/new/choose). See also [Reverse-engineering](reverse-engineering.md).
+Export a [support bundle](services.md#zte_trackerexport_support_bundle) and open a [new model issue](https://github.com/juacas/zte_tracker/issues/new/choose). See also [Reverse-engineering](reverse-engineering.md). If you cannot add the router at all, see [Setup fails on an unsupported model](#setup-fails-on-an-unsupported-model).
+
+## Setup fails on an unsupported model
+
+The support bundle is exported from a configured router, and the integration is only created when the login and a device list both work. When no profile fits your router (for example a `404 Not Found` for `?_type=loginData&_tag=login_entry`), setup fails and nothing is created, so there is nothing to export from. Open a [new model issue](https://github.com/juacas/zte_tracker/issues/new/choose) with:
+
+- The router model, firmware version and ISP.
+- The error Home Assistant showed, and a [debug log](#debug-logging) of the failed attempt.
+- The requests the router's own web page makes when you log in: open the browser developer tools (F12, Network tab, tick "Preserve log") on the login page before you log in, then log in and list the request URLs with their status codes ([how](reverse-engineering.md#steps)). For the first request that fails, add the response body. Leave out passwords and tokens.
 
 ## Debug logging
 

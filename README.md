@@ -58,7 +58,7 @@ Track the devices on your ZTE router and manage the router from Home Assistant.
 | ZTE SR7110                   |     SR7110      | alias of E2631   |
 | ZTE SR7410 (ZTE BE7200 Pro+) |     SR7410      |        ✅        |
 
-**Not listed?** It may still work: try each parameter value above. If not, run [`zte_tracker.export_support_bundle`](https://github.com/juacas/zte_tracker/blob/master/docs/services.md#zte_trackerexport_support_bundle) and attach the file to a [new model issue](https://github.com/juacas/zte_tracker/issues/new/choose). More in [Reverse-engineering](https://github.com/juacas/zte_tracker/blob/master/docs/reverse-engineering.md).
+**Not listed?** It may still work: try each parameter value above. If not, run [`zte_tracker.export_support_bundle`](https://github.com/juacas/zte_tracker/blob/master/docs/services.md#zte_trackerexport_support_bundle) and attach the file to a [new model issue](https://github.com/juacas/zte_tracker/issues/new/choose). If adding the integration fails, no bundle can be exported: see [Setup fails on an unsupported model](https://github.com/juacas/zte_tracker/blob/master/docs/troubleshooting.md#setup-fails-on-an-unsupported-model). More in [Reverse-engineering](https://github.com/juacas/zte_tracker/blob/master/docs/reverse-engineering.md).
 
 **F8748**: verified on a DIGI Portugal unit (firmware `V3.0.10P2N4`). It shares the F6640 endpoints but is a separate model because this firmware also exposes WAN traffic counters (`WAN_rx_bytes`, `WAN_tx_bytes`, `WAN_rx_packets`, `WAN_tx_packets`, `WAN_rx_errors`, `WAN_tx_errors`). They are parsed only for `F8748`, other F6640-family routers are unaffected. DIGI units in other countries are likely identical, other F8748 units may expose more data we could not confirm.
 

@@ -36,7 +36,7 @@ Removes every `device_tracker` entity in the registry that has no unique ID, for
 
 ## `zte_tracker.export_support_bundle`
 
-Writes a JSON file into `zte_tracker_support/` describing the **structure** of your router's responses, for attaching to a "please support my model" issue. A failed login still produces one. Owner readable only, pruned after 24 hours.
+Writes a JSON file into `zte_tracker_support/` describing the **structure** of your router's responses, for attaching to a "please support my model" issue. It needs a configured router: if adding the integration fails, there is nothing to export (see [Setup fails on an unsupported model](troubleshooting.md#setup-fails-on-an-unsupported-model)). Once configured, a failed login still produces one. Owner readable only, pruned after 24 hours.
 
 ```yaml
 action: zte_tracker.export_support_bundle
