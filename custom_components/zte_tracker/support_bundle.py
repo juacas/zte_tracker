@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from .support_shape import (
     describe,
@@ -272,6 +274,83 @@ def _fetch(client: Any, url: str) -> dict[str, Any]:
     return entry
 
 
+def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -> None:
+    """Describe the per-agent clients answer of a mesh router (#135).
+
+    The agent's MAC is read from ``topo_lua.lua`` and only ever sent back to
+    the router; the file keeps the structure of each answer, nothing else. The
+    request is sent the way the integration sends it and in two variants, so one
+    export shows which form the router accepts.
+    """
+    if not (getattr(client, "paths", None) or {}).get("topo_agent_clients"):
+        return
+    result: dict[str, Any] = {}
+    bundle["topology_agent_clients"] = result
+    if time.monotonic() > deadline:
+        result["truncated"] = True
+        return
+    try:
+        base = f"{client.base_url}/?_type="
+        view = f"{base}menuView&_tag=mmTopology&Menu3Location=0&_={client.get_guid()}"
+        topo_tag = client.paths.get("topo_data_tag", "topo_lua.lua")
+        client.session.get(view, verify=client.verify_ssl, timeout=PROBE_TIMEOUT)
+        nodes = client.session.get(
+            f"{base}menuData&_tag={topo_tag}&_={client.get_guid()}",
+            verify=client.verify_ssl,
+            timeout=PROBE_TIMEOUT,
+        )
+        data = json.loads(nodes.text)
+        if not isinstance(data, dict):
+            result["skipped"] = "not_a_dict"
+            return
+        macs = [
+            str(agent["MacAddr"])
+            for key in sorted(data)
+            if key.startswith("agentlay") and isinstance(data[key], list)
+            for agent in data[key]
+            if isinstance(agent, dict) and agent.get("MacAddr")
+        ]
+    except Exception as err:  # noqa: BLE001 - one probe never loses the export
+        result["skipped"] = type(err).__name__
+        return
+    result["agents"] = len(macs)
+    if not macs:
+        return
+    mac = macs[0]
+    result["mac_format"] = {
+        "separator": ":" if ":" in mac else "-" if "-" in mac else "none",
+        "case": "upper" if mac == mac.upper() else "lower",
+    }
+
+    def agent_url(action: bool, agent: str = mac, safe: str = ":") -> str:
+        return (
+            f"{base}menuData&_tag={topo_tag}&ParentID={quote(agent, safe=safe)}"
+            f"{'&Action=GetTopoData' if action else ''}&_={client.get_guid()}"
+        )
+
+    flipped = mac.lower() if mac == mac.upper() else mac.upper()
+    steps = (
+        ("as_sent", None, agent_url(True)),
+        ("without_action", None, agent_url(False)),
+        ("colon_encoded", None, agent_url(True, safe="")),
+        ("other_letter_case", None, agent_url(True, agent=flipped)),
+        ("after_reopening_the_view", view, agent_url(True)),
+    )
+    for name, reopen, url in steps:
+        if time.monotonic() > deadline:
+            result["truncated"] = True
+            return
+        if reopen:
+            try:
+                client.session.get(
+                    reopen, verify=client.verify_ssl, timeout=PROBE_TIMEOUT
+                )
+            except OSError as err:
+                result[name] = {"error": type(err).__name__}
+                continue
+        result[name] = _fetch(client, url)
+
+
 # Caps the walk: a router mentioning every menu page on every response could otherwise queue an unbounded crawl.
 MAX_DISCOVERED_PROBES = 40
 
@@ -530,6 +609,7 @@ def build_bundle(client: Any) -> dict[str, Any]:
             entry.update(_fetch(client, url))
             bundle["probes"][name] = entry
 
+        _probe_agent_clients(client, bundle, deadline)
         _discover(client, bundle, deadline)
 
         bundle["analysis"] = _analyse(bundle)

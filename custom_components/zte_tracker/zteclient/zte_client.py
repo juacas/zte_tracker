@@ -1015,6 +1015,95 @@ class zteClient:
             self._topo_last_fail = time.time()
             return None
 
+    _OUTLINE_KEYS = re.compile(
+        r"^(?:lan|master|wlan[256]G|controllerData|agentlay\d|IF_ERROR(?:STR|TYPE|ID|PARAM))$"
+    )
+    _OUTLINE_ENUM = re.compile(r"^[A-Za-z0-9_.+-]{1,16}$")
+
+    @staticmethod
+    def _json_outline(value: Any, depth: int = 2) -> Any:
+        """Shape of a JSON value for the debug log: known keys and types, no client data.
+
+        Other keys are only counted (a reply can be keyed by MAC or hostname).
+        ``IF_ERROR*`` values are shown when short and plain, so a refusal reads as one.
+        """
+        if isinstance(value, dict):
+            if depth <= 0:
+                return f"dict[{len(value)}]"
+            out: dict[str, Any] = {}
+            other = 0
+            for k, v in value.items():
+                if not zteClient._OUTLINE_KEYS.match(str(k)):
+                    other += 1
+                elif str(k).startswith("IF_ERROR") and isinstance(v, (str, int)):
+                    text = str(v)
+                    out[str(k)] = text if zteClient._OUTLINE_ENUM.match(text) else "str"
+                else:
+                    out[str(k)] = zteClient._json_outline(v, depth - 1)
+            if other:
+                out["+other_keys"] = other
+            return out
+        if isinstance(value, list):
+            return f"list[{len(value)}]"
+        return type(value).__name__
+
+    def _request_agent_sections(
+        self, topo_tag: str, agent_mac: str
+    ) -> dict[str, Any] | None:
+        """Ask for one agent's clients; the sections dict, or None.
+
+        A failed answer is retried once after re-opening the topology page, the
+        way the Web UI reaches it. Each failure logs what the router sent
+        instead (#135: HTTP 200 with none of the expected sections).
+        """
+        for attempt in (1, 2):
+            if attempt == 2:
+                self.session.get(
+                    f"{self.base_url}/?_type=menuView&_tag=mmTopology"
+                    f"&Menu3Location=0&_={self.get_guid()}",
+                    verify=self.verify_ssl,
+                    timeout=10,
+                )
+            r = self.session.get(
+                f"{self.base_url}/?_type=menuData&_tag={topo_tag}"
+                f"&ParentID={quote(agent_mac, safe=':')}&Action=GetTopoData"
+                f"&_={self.get_guid()}",
+                verify=self.verify_ssl,
+                timeout=10,
+            )
+            self.log_request(r)
+            text = r.text
+            if "SessionTimeout" in text or "<html" in text[:500].lower():
+                _LOGGER.debug(
+                    "Topology agent clients (try %d): error response, %d bytes",
+                    attempt,
+                    len(text),
+                )
+                continue
+            try:
+                sections = json.loads(text)
+            except json.JSONDecodeError:
+                _LOGGER.debug(
+                    "Topology agent clients (try %d): non-JSON, %d bytes, starts %r",
+                    attempt,
+                    len(text),
+                    text[:1],
+                )
+                continue
+            if isinstance(sections, dict) and any(
+                k in sections for k in ("lan", "wlan2G", "wlan5G")
+            ):
+                return sections
+            _LOGGER.debug(
+                "Topology agent clients (try %d): unexpected response, status %s, "
+                "%d bytes, %s",
+                attempt,
+                r.status_code,
+                len(text),
+                self._json_outline(sections),
+            )
+        return None
+
     def _fetch_agent_clients(
         self, topo_tag: str, data: dict
     ) -> list[dict[str, Any]] | None:
@@ -1045,26 +1134,17 @@ class zteClient:
         if not agents:
             return None
 
+        _LOGGER.debug(
+            "Topology: %d agent(s): %s",
+            len(agents),
+            [a.get("DeviceName") or a.get("instID") for a in agents],
+        )
+
         devices: list[dict[str, Any]] = []
         for agent in agents:
             agent_mac = str(agent["MacAddr"])
-            r = self.session.get(
-                f"{self.base_url}/?_type=menuData&_tag={topo_tag}"
-                f"&ParentID={quote(agent_mac, safe=':')}&Action=GetTopoData"
-                f"&_={self.get_guid()}",
-                verify=self.verify_ssl,
-                timeout=10,
-            )
-            self.log_request(r)
-            text = r.text
-            if "SessionTimeout" in text or "<html" in text[:500].lower():
-                _LOGGER.debug("Topology agent clients: error response")
-                return None
-            sections = json.loads(text)
-            if not isinstance(sections, dict) or not any(
-                k in sections for k in ("lan", "wlan2G", "wlan5G")
-            ):
-                _LOGGER.debug("Topology agent clients: unexpected response")
+            sections = self._request_agent_sections(topo_tag, agent_mac)
+            if sections is None:
                 return None
             node = agent.get("DeviceName") or agent.get("instID") or agent_mac
 
@@ -2143,7 +2223,7 @@ class zteClient:
         _LOGGER.debug(
             "Request %d URL: %s Headers: %s",
             r.status_code,
-            r.request.url,
+            re.sub(r"(ParentID=)[^&]*", r"\1<mac>", str(r.request.url)),
             safe_headers,
         )
 

@@ -253,6 +253,53 @@ class TestOpenIssues(BundleTest):
 
         self.assertIn("F680_parentctrl", bundle["probes"])
 
+    def test_issue_135_agent_clients_are_described_in_variants(self):
+        nodes = {
+            "controllerData": {"MacAddr": "aa:bb:cc:00:00:01"},
+            "agentlay1": [{"MacAddr": "aa:bb:cc:00:00:02", "DeviceName": "agent"}],
+        }
+        clients = {"wlan2G": {"1": {"MacAddr": "aa:bb:cc:00:00:09", "HostName": "h"}}}
+        router = _Router(
+            {
+                "ParentID=aa:bb:cc:00:00:02&Action=GetTopoData": _Response(
+                    json.dumps(clients), content_type="application/json"
+                ),
+                "ParentID=aa:bb:cc:00:00:02": _Response(
+                    json.dumps({"IF_ERRORSTR": "SUCC"}),
+                    content_type="application/json",
+                ),
+                "topo_lua.lua": _Response(
+                    json.dumps(nodes), content_type="application/json"
+                ),
+            }
+        )
+        router.paths = {**PROFILES["H288A"], "topo_agent_clients": True}
+
+        probe = self.bundle(router)["topology_agent_clients"]
+
+        self.assertEqual(probe["agents"], 1)
+        self.assertIn("wlan2G", json.dumps(probe["as_sent"]["structure"]))
+        self.assertNotIn("wlan2G", json.dumps(probe["without_action"]["structure"]))
+        self.assertIn("wlan2G", json.dumps(probe["after_reopening_the_view"]["structure"]))
+        self.assertEqual(probe["mac_format"], {"separator": ":", "case": "lower"})
+        for name in ("colon_encoded", "other_letter_case"):
+            self.assertIn(name, probe)
+        self.assertNotIn("aa:bb:cc", json.dumps(probe).lower())
+
+    def test_agent_clients_probe_survives_a_non_object_topology_answer(self):
+        router = _Router(
+            {"topo_lua.lua": _Response("null", content_type="application/json")}
+        )
+        router.paths = {**PROFILES["H288A"], "topo_agent_clients": True}
+
+        probe = self.bundle(router)["topology_agent_clients"]
+
+        self.assertEqual(probe["skipped"], "not_a_dict")
+
+    def test_agent_clients_are_not_probed_for_other_profiles(self):
+        router = _Router({})
+        self.assertNotIn("topology_agent_clients", self.bundle(router))
+
     def test_issue_40_an_empty_answer_is_not_a_match(self):
         """Connects, lists no devices. The envelope must not count as records."""
         router = _Router(

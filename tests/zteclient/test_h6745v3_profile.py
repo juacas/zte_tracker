@@ -282,10 +282,13 @@ class TestH6745V3MeshTopology(TestCase):
             _response(),
             _response(json.dumps(TOPO_NODES)),
             _response("<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>"),
+            _response(),
+            _response("<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>"),
         ]
 
         self.assertIsNone(client._try_topology())
-        self.assertEqual(client.session.get.call_count, 3)
+        # view, nodes, agent, view again, agent again
+        self.assertEqual(client.session.get.call_count, 5)
         self.assertEqual(client._topo_failures, 1)
 
     def test_agent_reply_without_client_sections_is_a_failure(self):
@@ -294,10 +297,83 @@ class TestH6745V3MeshTopology(TestCase):
             _response(),
             _response(json.dumps(TOPO_NODES)),
             _response(json.dumps({"IF_ERRORSTR": "SUCC", "IF_ERRORID": -1})),
+            _response(),
+            _response(json.dumps({"IF_ERRORSTR": "SUCC", "IF_ERRORID": -1})),
         ]
 
         self.assertIsNone(client._try_topology())
         self.assertEqual(client._topo_failures, 1)
+        self.assertEqual(client.session.get.call_count, 5)
+
+    def test_agent_request_is_retried_once_after_reopening_the_view(self):
+        client = self._client()
+        client.session.get.side_effect = [
+            _response(),
+            _response(json.dumps(TOPO_NODES)),
+            _response(json.dumps({"IF_ERRORSTR": "SUCC"})),
+            _response(),
+            _response(json.dumps(TOPO_AGENT_CLIENTS)),
+        ]
+
+        devices = client._try_topology()
+
+        urls = [c.args[0] for c in client.session.get.call_args_list]
+        self.assertIn("_tag=mmTopology&Menu3Location=0", urls[3])
+        self.assertEqual(len(devices), 2)
+        self.assertEqual(client._topo_failures, 0)
+
+    def test_unexpected_agent_reply_is_logged_as_an_outline_without_values(self):
+        client = self._client()
+        reply = {
+            "IF_ERRORSTR": "SUCC",
+            "other": {"HostName": "secret-host", "MacAddr": "02:00:00:00:09:09"},
+            "AA-BB-CC-DD-EE-FF": {"x": 1},
+            "IF_ERRORPARAM": "ParentID=02:00:00:00:09:09",
+            "wlan6G": [1, 2, 3],
+        }
+        client.session.get.side_effect = [
+            _response(),
+            _response(json.dumps(TOPO_NODES)),
+            _response(json.dumps(reply)),
+            _response(),
+            _response(json.dumps(reply)),
+        ]
+
+        with self.assertLogs(level="DEBUG") as logs:
+            self.assertIsNone(client._try_topology())
+
+        text = "\n".join(logs.output)
+        self.assertIn("unexpected response", text)
+        self.assertIn("'IF_ERRORSTR': 'SUCC'", text)
+        self.assertIn("'wlan6G': 'list[3]'", text)
+        self.assertIn("'+other_keys': 2", text)
+        self.assertNotIn("secret-host", text)
+        self.assertNotIn("02:00:00:00:09:09", text)
+        self.assertNotIn("AA-BB-CC-DD-EE-FF", text)
+
+    def test_non_json_agent_reply_logs_no_text_and_the_url_hides_the_mac(self):
+        client = self._client()
+        body = "AA-BB-CC-DD-EE-FF 192.168.1.20 secret-host"
+        request = MagicMock(url="http://r/?ParentID=aa:bb:cc:dd:ee:ff&Action=GetTopoData")
+        request.headers = {}
+        replies = [
+            _response(),
+            _response(json.dumps(TOPO_NODES)),
+            _response(body),
+            _response(),
+            _response(body),
+        ]
+        replies[2].request = replies[4].request = request
+        client.session.get.side_effect = replies
+
+        with self.assertLogs(level="DEBUG") as logs:
+            self.assertIsNone(client._try_topology())
+
+        text = "\n".join(logs.output)
+        self.assertIn("non-JSON", text)
+        self.assertIn("ParentID=<mac>", text)
+        for leaked in ("AA-BB-CC-DD-EE-FF", "192.168.1.20", "secret-host", "aa:bb:cc:dd:ee:ff"):
+            self.assertNotIn(leaked, text)
 
     def test_no_agents_returns_none(self):
         client = self._client()
