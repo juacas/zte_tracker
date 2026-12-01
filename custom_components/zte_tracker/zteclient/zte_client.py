@@ -793,6 +793,27 @@ class zteClient:
             _LOGGER.error(self.statusmsg)
             return None
 
+    def _request_localnet_context(self) -> None:
+        """Ask for the localNetStatus view that prepares the session for the device tables.
+
+        Not every firmware serves this tag (SR7110/E2631 answer 404, #137) while the device tables themselves are still served, so an HTTP error here is not fatal: the table request that follows reports any real failure.
+        """
+        if not self.session:
+            raise RuntimeError("Session not initialized")
+        try:
+            r = self.session.get(
+                f"{self.base_url}/?_type={self.paths['type_first_request']}&_tag=localNetStatus&_={self.get_guid()}",
+                verify=self.verify_ssl,
+                timeout=10,
+            )
+            self.log_request(r)
+            r.raise_for_status()
+        except requests.exceptions.HTTPError as exc:
+            _LOGGER.debug(
+                "localNetStatus context request failed (%s); requesting the device table directly",
+                exc,
+            )
+
     def get_lan_devices(self) -> list[dict[str, Any]] | None:
         """Get the list of devices connected to the LAN ports."""
         if self._is_goform():
@@ -801,14 +822,7 @@ class zteClient:
             if not self.session:
                 raise RuntimeError("Session not initialized")
 
-            # First request to set up context
-            r = self.session.get(
-                f"{self.base_url}/?_type={self.paths['type_first_request']}&_tag=localNetStatus&_={self.get_guid()}",
-                verify=self.verify_ssl,
-                timeout=10,
-            )
-            self.log_request(r)
-            r.raise_for_status()
+            self._request_localnet_context()
 
             # Main request for LAN devices
             lan_request = f"{self.base_url}/?_type={self.paths['type_main_request']}&_tag={self.paths['lan_script']}&_={self.get_guid()}"
@@ -899,12 +913,7 @@ class zteClient:
                     "WLAN direct request failed (%s); falling back to localNetStatus view",
                     exc,
                 )
-                r = self.session.get(
-                    f"{self.base_url}/?_type={self.paths['type_first_request']}&_tag=localNetStatus&_={self.get_guid()}",
-                    verify=self.verify_ssl,
-                    timeout=10,
-                )
-                r.raise_for_status()
+                self._request_localnet_context()
 
                 wlan_request = f"{self.base_url}/?_type={self.paths['type_main_request']}&_tag={self.paths['wlan_script']}&_={self.get_guid()}"
                 r = self.session.get(wlan_request, verify=self.verify_ssl, timeout=10)
