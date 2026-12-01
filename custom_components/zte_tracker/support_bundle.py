@@ -303,20 +303,21 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
         if not isinstance(data, dict):
             result["skipped"] = "not_a_dict"
             return
-        macs = [
-            str(agent["MacAddr"])
+        agents = [
+            agent
             for key in sorted(data)
             if key.startswith("agentlay") and isinstance(data[key], list)
             for agent in data[key]
             if isinstance(agent, dict) and agent.get("MacAddr")
         ]
+        controller = data.get("controllerData")
     except Exception as err:  # noqa: BLE001 - one probe never loses the export
         result["skipped"] = type(err).__name__
         return
-    result["agents"] = len(macs)
-    if not macs:
+    result["agents"] = len(agents)
+    if not agents:
         return
-    mac = macs[0]
+    mac = str(agents[0]["MacAddr"])
     result["mac_format"] = {
         "separator": ":" if ":" in mac else "-" if "-" in mac else "none",
         "case": "upper" if mac == mac.upper() else "lower",
@@ -335,6 +336,31 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
         ("colon_encoded", None, agent_url(True, safe="")),
         ("other_letter_case", None, agent_url(True, agent=flipped)),
         ("after_reopening_the_view", view, agent_url(True)),
+    )
+    # Other values the page could use as ParentID: the controller's MAC and any
+    # other id-like field of the agent. Only the field names are recorded.
+    others: list[tuple[str, str]] = []
+    if isinstance(controller, dict) and controller.get("MacAddr"):
+        others.append(("controller_mac", str(controller["MacAddr"])))
+    for field, value in agents[0].items():
+        if (
+            field != "MacAddr"
+            and isinstance(value, (str, int))
+            and not isinstance(value, bool)
+            and str(value)
+            and re.search(r"(?:^_?inst|id$|mac|serial)", field, re.IGNORECASE)
+            and not re.search(r"ssid", field, re.IGNORECASE)
+        ):
+            others.append((safe_name(field), str(value)))
+    seen = {mac.lower()}
+    unique: list[tuple[str, str]] = []
+    for field, value in others:
+        if value.lower() not in seen:
+            seen.add(value.lower())
+            unique.append((field, value))
+    steps += tuple(
+        (f"parent_id_{i}_{field}", None, agent_url(True, agent=value))
+        for i, (field, value) in enumerate(unique[:4])
     )
     for name, reopen, url in steps:
         if time.monotonic() > deadline:

@@ -142,8 +142,10 @@ class _Router:
         self.login_data = None
         self.session = self
         self.logged_out = False
+        self.urls: list[str] = []
 
     def get(self, url, verify=True, timeout=None, **kwargs):
+        self.urls.append(url)
         for fragment, response in self.routes.items():
             if fragment in url:
                 return response
@@ -256,7 +258,16 @@ class TestOpenIssues(BundleTest):
     def test_issue_135_agent_clients_are_described_in_variants(self):
         nodes = {
             "controllerData": {"MacAddr": "aa:bb:cc:00:00:01"},
-            "agentlay1": [{"MacAddr": "aa:bb:cc:00:00:02", "DeviceName": "agent"}],
+            "agentlay1": [
+                {
+                    "MacAddr": "aa:bb:cc:00:00:02",
+                    "DeviceName": "agent",
+                    "instID": "MESH.AGENT.1",
+                    "SSID": "my-wifi",
+                    "Hidden": True,
+                    "AgentID": "mesh.agent.1",
+                }
+            ],
         }
         clients = {"wlan2G": {"1": {"MacAddr": "aa:bb:cc:00:00:09", "HostName": "h"}}}
         router = _Router(
@@ -284,6 +295,13 @@ class TestOpenIssues(BundleTest):
         self.assertEqual(probe["mac_format"], {"separator": ":", "case": "lower"})
         for name in ("colon_encoded", "other_letter_case"):
             self.assertIn(name, probe)
+        self.assertIn("parent_id_0_controller_mac", probe)
+        self.assertIn("parent_id_1_instID", probe)
+        sent = "\n".join(router.urls)
+        self.assertIn("ParentID=aa:bb:cc:00:00:01&", sent)
+        self.assertIn("ParentID=MESH.AGENT.1&", sent)
+        self.assertNotIn("MESH.AGENT.1", json.dumps(probe))
+        self.assertNotIn("parent_id_2", probe)
         self.assertNotIn("aa:bb:cc", json.dumps(probe).lower())
 
     def test_agent_clients_probe_survives_a_non_object_topology_answer(self):

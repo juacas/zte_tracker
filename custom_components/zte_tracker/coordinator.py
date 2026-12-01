@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter, deque
 from datetime import datetime, timedelta
 import logging
 from typing import Any
@@ -50,6 +51,18 @@ RELAXED_TIERS = (
 SESSION_MAX_AGE = timedelta(minutes=30)
 
 
+_FAILURE_CODES = (
+    ("Cannot connect", "cannot_connect"),
+    ("Connection to router", "timeout"),
+    ("Router is locked", "locked"),
+    ("Login denied", "login_denied"),
+    ("Failed login", "login_failed"),
+    ("Failed to get LAN", "lan_devices_failed"),
+    ("Failed to get WiFi", "wifi_devices_failed"),
+    ("Error", "login_error"),
+    ("Empty login", "login_error"),
+)
+
 class ZteDataCoordinator(DataUpdateCoordinator):
     """Class to manage fetching ZTE router data with intelligent caching."""
 
@@ -91,6 +104,10 @@ class ZteDataCoordinator(DataUpdateCoordinator):
             bool(getattr(self.client, "paths", {}).get("tag_parentctrl_data")),
         )
         self._available = True
+        # Kept for diagnostics: why a poll failed and when the device count moved (#135).
+        self._failure_log: deque[dict[str, Any]] = deque(maxlen=5)
+        self._fetch_error: str | None = None
+        self._count_changes: deque[dict[str, Any]] = deque(maxlen=20)
         self._paused = False
         self._register_new_devices = entry.options.get(CONF_REGISTER_NEW_DEVICES, True)
         self._last_device_count = 0
@@ -385,6 +402,34 @@ class ZteDataCoordinator(DataUpdateCoordinator):
         )
         return merged
 
+    def _failure_reason(self) -> str:
+        """A fixed code for the client's last status; the text itself carries the host."""
+        message = str(getattr(self.client, "statusmsg", "") or "")
+        for prefix, code in _FAILURE_CODES:
+            if message.startswith(prefix):
+                return code
+        return "no_device_data" if message else "unknown"
+
+    def _note_device_counts(
+        self, raw: list[dict[str, Any]], processed: dict[str, Any]
+    ) -> None:
+        """Remember each change in what the router lists (LAN, WLAN, mesh-tagged)."""
+        kinds = Counter(d.get("NetworkType") for d in raw)
+        counts = {
+            "lan": kinds["LAN"],
+            "wlan": kinds["WLAN"],
+            "listed": len(raw),
+            "total": len(processed),
+            "with_mesh_node": sum(1 for d in processed.values() if d.get("mesh_node")),
+        }
+        if self._count_changes and {
+            k: self._count_changes[-1][k] for k in counts
+        } == counts:
+            return
+        self._count_changes.append(
+            {"at": datetime.now().isoformat(timespec="seconds"), **counts}
+        )
+
     def _merge_device_data(self, new_devices: list[dict[str, Any]]) -> dict[str, Any]:
         """Merge new device data with cached data for better stability."""
         processed_devices = {}
@@ -568,6 +613,7 @@ class ZteDataCoordinator(DataUpdateCoordinator):
                 return devices, wanstatus, routerdetails, parental_controls
             except Exception as ex:
                 _LOGGER.error("Error fetching device data: %s", ex)
+                self._fetch_error = type(ex).__name__
                 return None, None, None, []
             finally:
                 try:
@@ -671,6 +717,7 @@ class ZteDataCoordinator(DataUpdateCoordinator):
                     return devices, wanstatus, routerdetails, parental_controls, True
                 except Exception as ex:
                     _LOGGER.debug("Fetch attempt error: %s", ex, exc_info=True)
+                    self._fetch_error = type(ex).__name__
                     return None, None, None, [], False
 
             devices, wanstatus, routerdetails, parental_controls, ok = _attempt()
@@ -706,6 +753,7 @@ class ZteDataCoordinator(DataUpdateCoordinator):
             else _fetch_router_data_legacy
         )
 
+        self._fetch_error = None
         async with self._client_lock:
             (
                 devices,
@@ -716,6 +764,14 @@ class ZteDataCoordinator(DataUpdateCoordinator):
 
         if devices is None:
             self._available = False
+            self._failure_log.append(
+                {
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                    "reason": self._failure_reason(),
+                    "exception": self._fetch_error,
+                    "session_reuse": self._reuse_session,
+                }
+            )
             devicesItem = {}
             # Return cached data on failure if we have it and it's recent
             if (
@@ -755,6 +811,7 @@ class ZteDataCoordinator(DataUpdateCoordinator):
 
         # Process devices with caching
         processed_devices = self._merge_device_data(devices)
+        self._note_device_counts(devices, processed_devices)
 
         # Adjust polling interval based on device activity
         active_count = len([d for d in processed_devices.values() if d.get("active")])

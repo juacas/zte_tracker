@@ -250,6 +250,52 @@ async def test_async_update_data_legacy_path_uses_cache_on_failure(mock_hass) ->
 
 
 @pytest.mark.asyncio
+async def test_failed_poll_and_device_count_changes_are_remembered(mock_hass) -> None:
+    """Diagnostics can say why the router was unavailable and when the count moved (#135)."""
+    rows = [
+        {"HostName": "a", "MACAddress": "AA:01", "Active": True, "NetworkType": "LAN"},
+        {"HostName": "b", "MACAddress": "AA:02", "Active": True, "NetworkType": "WLAN"},
+    ]
+    client = _client(
+        get_devices_response=Mock(side_effect=[rows, rows, None, rows[:1]]),
+        get_wan_status=Mock(return_value={}),
+        get_router_details=Mock(return_value={}),
+    )
+    client.host = "zte.example.org"
+    client.statusmsg = "Cannot connect to router at zte.example.org. Please check network"
+    coordinator = _make_coordinator(mock_hass, _entry(), client)
+
+    for _ in range(4):
+        await coordinator._async_update_data()
+
+    assert [(c["lan"], c["wlan"], c["listed"]) for c in coordinator._count_changes] == [
+        (1, 1, 2),
+        (1, 0, 1),
+    ]
+    assert len(coordinator._failure_log) == 1
+    assert coordinator._failure_log[0]["reason"] == "cannot_connect"
+    assert "zte.example.org" not in str(coordinator._failure_log)
+
+
+@pytest.mark.asyncio
+async def test_exception_after_the_device_fetch_is_named_in_the_failure_log(
+    mock_hass,
+) -> None:
+    """The statusmsg still says OK when a later step raised (#135); keep the class."""
+    client = _client(
+        get_devices_response=Mock(return_value=[{"MACAddress": "AA:01"}]),
+        get_wan_status=Mock(side_effect=KeyError("boom")),
+    )
+    client.statusmsg = "OK"
+    coordinator = _make_coordinator(mock_hass, _entry(), client)
+
+    await coordinator._async_update_data()
+
+    assert coordinator._failure_log[0]["reason"] == "no_device_data"
+    assert coordinator._failure_log[0]["exception"] == "KeyError"
+
+
+@pytest.mark.asyncio
 async def test_async_update_data_legacy_path_enriches_topology(mock_hass) -> None:
     """The legacy fetch path should merge router, WAN, and mesh data."""
     client = _client(

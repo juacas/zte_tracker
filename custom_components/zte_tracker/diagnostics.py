@@ -45,6 +45,12 @@ _URI = re.compile(
 )
 
 
+def _scrub_text(value: str) -> str:
+    for pattern in (_IPV6, _IPV4, _MAC, _MAC_DOTTED, _URI):
+        value = pattern.sub("**REDACTED**", value)
+    return value
+
+
 def _scrub_value(key: str, value: Any) -> Any:
     """Keep a router attribute only if its name is known to be non-identifying."""
     # A sensitive name is sensitive whatever the type: SerialNumber arriving as
@@ -59,8 +65,7 @@ def _scrub_value(key: str, value: Any) -> Any:
     if isinstance(value, str):
         # An allowed key can still carry an identifier inside free text, and
         # WAN_error_message is kept precisely because it is free text.
-        for pattern in (_IPV6, _IPV4, _MAC, _MAC_DOTTED, _URI):
-            value = pattern.sub("**REDACTED**", value)
+        value = _scrub_text(value)
     return value
 
 
@@ -186,6 +191,11 @@ async def async_get_config_entry_diagnostics(
         "last_update_success": coordinator.last_update_success,
         "cached_devices": len(getattr(coordinator, "_device_cache", {}) or {}),
         "topology_failures": getattr(client, "_topo_failures", 0),
+        "recent_failures": [
+            {k: _scrub_text(v) if isinstance(v, str) else v for k, v in entry.items()}
+            for entry in getattr(coordinator, "_failure_log", ())
+        ],
+        "device_count_changes": list(getattr(coordinator, "_count_changes", ())),
     }
 
     # A pointer, not the contents.
