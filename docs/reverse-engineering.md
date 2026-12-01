@@ -1,6 +1,6 @@
 # Reverse-engineering a router
 
-Use this when your model is not in the [supported list](https://github.com/juacas/zte_tracker#supported-routers), or to extend support. Start with the [support bundle](services.md#zte_trackerexport_support_bundle): it often shows that your router is just an alias of a known profile. Then check what the integration already does in the [debug logs](troubleshooting.md#debug-logging). If the integration cannot be added at all there is no bundle: capture the login requests with the steps below and see [Setup fails on an unsupported model](troubleshooting.md#setup-fails-on-an-unsupported-model).
+Use this when your model is not in the [supported list](https://github.com/juacas/zte_tracker#supported-routers), or to extend support. Start with the [support bundle](services.md#zte_trackerexport_support_bundle): it often shows that your router is just an alias of a known profile. Then check what the integration already does in the [debug logs](troubleshooting.md#debug-logging). If the integration cannot be added at all there is no bundle: see [Setup fails on an unsupported model](troubleshooting.md#setup-fails-on-an-unsupported-model).
 
 ## Steps
 
