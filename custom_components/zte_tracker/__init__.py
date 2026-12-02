@@ -397,6 +397,31 @@ async def async_remove_tracked_entity(call: ServiceCall):
         _LOGGER.warning("No entity found for MAC: %s", mac)
         raise HomeAssistantError(f"No entity found for MAC: {mac}")
 
+    # Otherwise the next poll re-creates it from the coordinator's cache.
+    for coordinator in hass.data.get(DOMAIN, {}).values():
+        if forget := getattr(coordinator, "async_forget_devices", None):
+            forget({canonical_mac})
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Let the user delete a client's device while the router does not report it."""
+    if (DOMAIN, entry.entry_id) in device_entry.identifiers:
+        return False
+    macs = {
+        value.lower()
+        for kind, value in device_entry.connections
+        if kind == dr.CONNECTION_NETWORK_MAC
+    }
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        # Anything the router still lists comes back on the next poll.
+        if macs & coordinator.last_scan_macs:
+            return False
+        coordinator.async_forget_devices(macs)
+    return True
+
 
 async def async_remove_unidentified_entities_service(call: ServiceCall):
     """Service to remove all device_tracker entities for this integration that have no unique_id."""

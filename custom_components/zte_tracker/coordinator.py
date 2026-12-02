@@ -96,6 +96,8 @@ class ZteDataCoordinator(DataUpdateCoordinator):
         self._last_device_count = 0
         self._stable_count = 0
         self._device_cache: dict[str, dict[str, Any]] = {}
+        # Lower-case MACs the router listed in the last scan, active or not.
+        self.last_scan_macs: set[str] = set()
         self._parental_controls_cache: list[dict[str, Any]] = []
         self.parental_controls_ok = True
         self._last_successful_update: datetime | None = None
@@ -243,6 +245,15 @@ class ZteDataCoordinator(DataUpdateCoordinator):
         self._register_new_devices = False
         _LOGGER.info("ZTE tracker will not register new devices")
 
+    def async_forget_devices(self, macs: set[str]) -> None:
+        """Drop MACs from the cache so a removed tracker is not re-created."""
+        wanted = {mac.lower() for mac in macs}
+        for mac in [m for m in self._device_cache if m.lower() in wanted]:
+            del self._device_cache[mac]
+        devices = (self.data or {}).get("devices") or {}
+        for mac in [m for m in devices if m.lower() in wanted]:
+            del devices[mac]
+
     def _adjust_update_interval(self, device_count: int) -> None:
         """Adjust update interval based on device activity."""
         if self._fixed_interval is not None:
@@ -387,6 +398,7 @@ class ZteDataCoordinator(DataUpdateCoordinator):
                 inactive_device["active"] = False
                 processed_devices[mac] = inactive_device
 
+        self.last_scan_macs = {mac.lower() for mac in current_macs}
         return processed_devices
 
     @staticmethod

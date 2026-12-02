@@ -338,6 +338,9 @@ async def test_async_refresh_service_filters_by_host_and_raises_when_none(
 async def test_async_remove_tracked_entity_removes_orphan_devices(mock_hass) -> None:
     """Removing a tracked entity should also remove its orphaned device."""
     hass = _hass(mock_hass)
+    coordinator = _coordinator()
+    coordinator.async_forget_devices = Mock()
+    hass.data[DOMAIN] = {"entry-1": coordinator, "yaml_config": {}}
     entity_registry = Mock()
     entity_registry.entities = {
         "device_tracker.phone": SimpleNamespace(
@@ -367,6 +370,7 @@ async def test_async_remove_tracked_entity_removes_orphan_devices(mock_hass) -> 
 
     entity_registry.async_remove.assert_called_once_with("device_tracker.phone")
     device_registry.async_remove_device.assert_called_once_with("device-1")
+    coordinator.async_forget_devices.assert_called_once_with({"AA:BB:CC:DD:EE:FF"})
 
 
 @pytest.mark.asyncio
@@ -491,3 +495,34 @@ def test_setup_services_registers_all_service_handlers(mock_hass) -> None:
     assert hass.services.async_register.call_count == 5
     register_calls = hass.services.async_register.call_args_list
     assert register_calls[-1].kwargs["supports_response"] is SupportsResponse.OPTIONAL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("identifiers", "listed", "allowed"),
+    [
+        ({(DOMAIN, "entry-1")}, set(), False),
+        ({(DOMAIN, "entry-1_AA_BB")}, {"aa:bb"}, False),
+        ({(DOMAIN, "entry-1_AA_BB")}, set(), True),
+    ],
+)
+async def test_async_remove_config_entry_device(
+    mock_hass, identifiers, listed, allowed
+) -> None:
+    """Only devices the router no longer lists can be deleted, and are then forgotten."""
+    hass = _hass(mock_hass)
+    coordinator = _coordinator()
+    coordinator.last_scan_macs = listed
+    coordinator.async_forget_devices = Mock()
+    hass.data[DOMAIN] = {"entry-1": coordinator}
+    device = SimpleNamespace(identifiers=identifiers, connections={("mac", "aa:bb")})
+
+    result = await zte_init.async_remove_config_entry_device(
+        hass, SimpleNamespace(entry_id="entry-1"), device
+    )
+
+    assert result is allowed
+    if allowed:
+        coordinator.async_forget_devices.assert_called_once_with({"aa:bb"})
+    else:
+        coordinator.async_forget_devices.assert_not_called()
