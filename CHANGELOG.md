@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v2.3.4
+
+- fix: don't abort LAN/WiFi fetch when the localNetStatus context request fails (#137) (#138)
+- docs: explain what to do when setup fails on an unsupported model (#140)
+- fix: keep new device trackers enabled on HA 2026.11 (#137) (#141)
+- chore: set issue types in templates, add feature request template (#142)
+- ci: test on the newest Home Assistant too (#143)
+- feat: allow deleting stale tracker devices (#144)
+- Mesh topology for H6745V3 (#135) (#136)
+
 ## v2.3.3
 
 - feat: Add support for ZTE G5B model (#130)
