@@ -191,7 +191,7 @@ class TestH6745V3Profile(TestCase):
 
 
 # #135: topo_lua.lua lists only the nodes; the clients of each agent come from
-# a second request (ParentID=<agent MAC>&Action=GetTopoData).
+# a second request (ParentID=<agent MAC>&Action=GetPopData, see _agent_action_candidates).
 TOPO_NODES = {
     "controllerData": {"instID": "MESH.CONTROLLER", "DeviceName": "ZTE:H6745 V3"},
     "agentlay1": [
@@ -264,7 +264,7 @@ class TestH6745V3MeshTopology(TestCase):
         self.assertIn("_tag=mmTopology&Menu3Location=0", urls[0])
         self.assertIn("_type=menuData&_tag=topo_lua.lua&_=", urls[1])
         self.assertIn(
-            "_tag=topo_lua.lua&ParentID=02:00:00:00:00:02&Action=GetTopoData", urls[2]
+            "_tag=topo_lua.lua&ParentID=02:00:00:00:00:02&Action=GetPopData", urls[2]
         )
         self.assertEqual(
             [(d["MACAddress"], d["NetworkType"], d["Port"], d["MeshNode"]) for d in devices],
@@ -297,20 +297,23 @@ class TestH6745V3MeshTopology(TestCase):
             _response(),
             _response(json.dumps(TOPO_NODES)),
             _response(json.dumps({"IF_ERRORSTR": "SUCC", "IF_ERRORID": -1})),
+            _response(json.dumps({"IF_ERRORSTR": "SUCC", "IF_ERRORID": -1})),
             _response(),
+            _response(json.dumps({"IF_ERRORSTR": "SUCC", "IF_ERRORID": -1})),
             _response(json.dumps({"IF_ERRORSTR": "SUCC", "IF_ERRORID": -1})),
         ]
 
         self.assertIsNone(client._try_topology())
         self.assertEqual(client._topo_failures, 1)
-        self.assertEqual(client.session.get.call_count, 5)
+        # a plain-topology answer is not a session error: no second try
+        self.assertEqual(client.session.get.call_count, 4)
 
     def test_agent_request_is_retried_once_after_reopening_the_view(self):
         client = self._client()
         client.session.get.side_effect = [
             _response(),
             _response(json.dumps(TOPO_NODES)),
-            _response(json.dumps({"IF_ERRORSTR": "SUCC"})),
+            _response("<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>"),
             _response(),
             _response(json.dumps(TOPO_AGENT_CLIENTS)),
         ]
@@ -335,7 +338,9 @@ class TestH6745V3MeshTopology(TestCase):
             _response(),
             _response(json.dumps(TOPO_NODES)),
             _response(json.dumps(reply)),
+            _response(json.dumps(reply)),
             _response(),
+            _response(json.dumps(reply)),
             _response(json.dumps(reply)),
         ]
 
@@ -360,10 +365,13 @@ class TestH6745V3MeshTopology(TestCase):
             _response(),
             _response(json.dumps(TOPO_NODES)),
             _response(body),
+            _response(body),
             _response(),
             _response(body),
+            _response(body),
         ]
-        replies[2].request = replies[4].request = request
+        for i in (2, 3, 5, 6):
+            replies[i].request = request
         client.session.get.side_effect = replies
 
         with self.assertLogs(level="DEBUG") as logs:
@@ -382,3 +390,81 @@ class TestH6745V3MeshTopology(TestCase):
 
         self.assertIsNone(client._try_topology())
         self.assertEqual(client.session.get.call_count, 2)
+
+    def _router(self, client, answers, page=""):
+        """Answer by Action; any other agent request gets the plain topology."""
+        plain = json.dumps({"controllerData": {}, "agentlay1": [], "agentlay2": []})
+
+        def get(url, **kwargs):
+            if "_tag=mmTopology" in url:
+                return _response(page)
+            if "ParentID=" not in url:
+                return _response(json.dumps(TOPO_NODES))
+            for action, body in answers.items():
+                if f"Action={action}&" in url:
+                    return _response(json.dumps(body))
+            return _response(plain)
+
+        client.session.get.side_effect = get
+
+    def _agent_actions_sent(self, client):
+        return [
+            c.args[0].split("Action=")[1].split("&")[0]
+            for c in client.session.get.call_args_list
+            if "ParentID=" in c.args[0]
+        ]
+
+    def test_action_that_returns_the_plain_topology_is_skipped_and_remembered(self):
+        client = self._client()
+        self._router(client, {"GetTopoData": TOPO_AGENT_CLIENTS})
+
+        self.assertEqual(len(client._try_topology()), 2)
+        self.assertEqual(self._agent_actions_sent(client), ["GetPopData", "GetTopoData"])
+
+        client.session.get.reset_mock()
+        self.assertEqual(len(client._try_topology()), 2)
+        self.assertEqual(self._agent_actions_sent(client), ["GetTopoData"])
+
+    def test_action_named_by_the_topology_page_is_tried_first_and_only_reads(self):
+        client = self._client()
+        page = (
+            'url = base + "&ParentID=" + id + "&Action=GetAgentData";'
+            'url = base + "&ParentID=" + id + "&Action=SET_ALIAS";'
+        )
+        self._router(client, {"GetAgentData": TOPO_AGENT_CLIENTS}, page)
+
+        self.assertEqual(len(client._try_topology()), 2)
+        self.assertEqual(self._agent_actions_sent(client), ["GetAgentData"])
+        self.assertEqual(client._agent_action, "GetAgentData")
+
+    def test_agents_without_clients_are_an_empty_success_not_a_failure(self):
+        client = self._client()
+        self._router(client, {"GetPopData": {"lan": {"MGET_INST_NUM": 0}}})
+
+        self.assertEqual(client._try_topology(), [])
+        self.assertEqual(client._topo_failures, 0)
+
+    def test_html_error_from_one_action_does_not_skip_the_next(self):
+        client = self._client()
+        client._agent_action = "GetStale"
+        plain = _response("<html><body>error</body></html>")
+        client.session.get.side_effect = [
+            _response(),
+            _response(json.dumps(TOPO_NODES)),
+            plain,
+            _response(json.dumps(TOPO_AGENT_CLIENTS)),
+        ]
+
+        self.assertEqual(len(client._try_topology()), 2)
+        self.assertEqual(client._agent_action, "GetPopData")
+
+    def test_every_action_name_on_the_page_is_logged_even_when_not_tried(self):
+        client = self._client()
+        page = '"&ParentID=" + id + "&Action=getLower"; "?Action=SET_ALIAS"'
+        self._router(client, {"GetPopData": TOPO_AGENT_CLIENTS}, page)
+
+        with self.assertLogs(level="DEBUG") as logs:
+            client._try_topology()
+
+        self.assertIn("['getLower', 'SET_ALIAS']", "\n".join(logs.output))
+        self.assertNotIn("getLower", "\n".join(self._agent_actions_sent(client)))

@@ -293,7 +293,10 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
         base = f"{client.base_url}/?_type="
         view = f"{base}menuView&_tag=mmTopology&Menu3Location=0&_={client.get_guid()}"
         topo_tag = client.paths.get("topo_data_tag", "topo_lua.lua")
-        client.session.get(view, verify=client.verify_ssl, timeout=PROBE_TIMEOUT)
+        page = client.session.get(view, verify=client.verify_ssl, timeout=PROBE_TIMEOUT)
+        page_text = getattr(page, "text", None)
+        page_actions = client.agent_actions_in(page_text)
+        every_action = client.all_actions_in(page_text)
         nodes = client.session.get(
             f"{base}menuData&_tag={topo_tag}&_={client.get_guid()}",
             verify=client.verify_ssl,
@@ -315,6 +318,13 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
         result["skipped"] = type(err).__name__
         return
     result["agents"] = len(agents)
+    # Names the topology page itself sends with a ParentID, and which one the client settled on.
+    result["page_actions"] = [safe_name(a) for a in page_actions]
+    # Every Action name in the page, tried or not, so an unexpected name still shows up.
+    result["page_all_actions"] = [safe_name(a) for a in every_action]
+    result["action_in_use"] = (
+        safe_name(client._agent_action) if client._agent_action else None
+    )
     if not agents:
         return
     mac = str(agents[0]["MacAddr"])
@@ -323,19 +333,32 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
         "case": "upper" if mac == mac.upper() else "lower",
     }
 
-    def agent_url(action: bool, agent: str = mac, safe: str = ":") -> str:
+    def agent_url(
+        action: str | None, agent: str = mac, safe: str = ":"
+    ) -> str:
         return (
             f"{base}menuData&_tag={topo_tag}&ParentID={quote(agent, safe=safe)}"
-            f"{'&Action=GetTopoData' if action else ''}&_={client.get_guid()}"
+            f"{f'&Action={action}' if action else ''}&_={client.get_guid()}"
         )
+
+    # Read-only actions only. The first is what the integration sends first.
+    main = (client._agent_action_candidates() or ["GetPopData"])[0]
+    extra = [
+        a
+        for a in dict.fromkeys(
+            ["GetPopData", "GetTopoData", "GetALLClients", "GetALLAP", *page_actions]
+        )
+        if a != main
+    ][:5]
 
     flipped = mac.lower() if mac == mac.upper() else mac.upper()
     steps = (
-        ("as_sent", None, agent_url(True)),
-        ("without_action", None, agent_url(False)),
-        ("colon_encoded", None, agent_url(True, safe="")),
-        ("other_letter_case", None, agent_url(True, agent=flipped)),
-        ("after_reopening_the_view", view, agent_url(True)),
+        ("as_sent", None, agent_url(main)),
+        ("without_action", None, agent_url(None)),
+        *((f"action_{safe_name(a)}", None, agent_url(a)) for a in extra),
+        ("colon_encoded", None, agent_url(main, safe="")),
+        ("other_letter_case", None, agent_url(main, agent=flipped)),
+        ("after_reopening_the_view", view, agent_url(main)),
     )
     # Other values the page could use as ParentID: the controller's MAC and any
     # other id-like field of the agent. Only the field names are recorded.
@@ -359,7 +382,7 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
             seen.add(value.lower())
             unique.append((field, value))
     steps += tuple(
-        (f"parent_id_{i}_{field}", None, agent_url(True, agent=value))
+        (f"parent_id_{i}_{field}", None, agent_url(main, agent=value))
         for i, (field, value) in enumerate(unique[:4])
     )
     for name, reopen, url in steps:

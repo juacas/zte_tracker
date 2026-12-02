@@ -9,6 +9,7 @@ import time
 from unittest import TestCase
 
 import _stub
+from test_router_details_parsing import _load_client
 
 
 def _load():
@@ -151,6 +152,14 @@ class _Router:
                 return response
         return self.default
 
+    _agent_action = None
+
+    agent_actions_in = staticmethod(_load_client().agent_actions_in)
+    all_actions_in = staticmethod(_load_client().all_actions_in)
+
+    def _agent_action_candidates(self):
+        return ["GetPopData", "GetTopoData"]
+
     def _setup_session(self):
         self.session = self
 
@@ -272,7 +281,7 @@ class TestOpenIssues(BundleTest):
         clients = {"wlan2G": {"1": {"MacAddr": "aa:bb:cc:00:00:09", "HostName": "h"}}}
         router = _Router(
             {
-                "ParentID=aa:bb:cc:00:00:02&Action=GetTopoData": _Response(
+                "ParentID=aa:bb:cc:00:00:02&Action=GetPopData": _Response(
                     json.dumps(clients), content_type="application/json"
                 ),
                 "ParentID=aa:bb:cc:00:00:02": _Response(
@@ -282,6 +291,10 @@ class TestOpenIssues(BundleTest):
                 "topo_lua.lua": _Response(
                     json.dumps(nodes), content_type="application/json"
                 ),
+                "_tag=mmTopology": _Response(
+                    'u = b + "&ParentID=" + id + "&Action=GetAgentData";'
+                    'u = b + "&ParentID=" + id + "&Action=SET_ALIAS";'
+                ),
             }
         )
         router.paths = {**PROFILES["H288A"], "topo_agent_clients": True}
@@ -289,8 +302,14 @@ class TestOpenIssues(BundleTest):
         probe = self.bundle(router)["topology_agent_clients"]
 
         self.assertEqual(probe["agents"], 1)
+        self.assertEqual(probe["page_actions"], ["GetAgentData"])
+        self.assertEqual(probe["page_all_actions"], ["GetAgentData", "SET_ALIAS"])
+        self.assertIn("action_GetAgentData", probe)
         self.assertIn("wlan2G", json.dumps(probe["as_sent"]["structure"]))
         self.assertNotIn("wlan2G", json.dumps(probe["without_action"]["structure"]))
+        self.assertNotIn("wlan2G", json.dumps(probe["action_GetTopoData"]["structure"]))
+        self.assertIn("action_GetALLClients", probe)
+        self.assertNotIn("SET_ALIAS", "\n".join(router.urls))
         self.assertIn("wlan2G", json.dumps(probe["after_reopening_the_view"]["structure"]))
         self.assertEqual(probe["mac_format"], {"separator": ":", "case": "lower"})
         for name in ("colon_encoded", "other_letter_case"):
