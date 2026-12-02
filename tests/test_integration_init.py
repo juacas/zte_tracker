@@ -338,6 +338,12 @@ async def test_async_refresh_service_filters_by_host_and_raises_when_none(
 async def test_async_remove_tracked_entity_removes_orphan_devices(mock_hass) -> None:
     """Removing a tracked entity should also remove its orphaned device."""
     hass = _hass(mock_hass)
+    coordinator = _coordinator()
+    coordinator.register_new_devices = True
+    coordinator.last_scan_macs = set()
+    coordinator.async_forget_devices = Mock()
+    hass.data[DOMAIN] = {"entry-1": coordinator, "yaml_config": {}}
+    hass.config_entries.async_entries = Mock(return_value=[])
     entity_registry = Mock()
     entity_registry.entities = {
         "device_tracker.phone": SimpleNamespace(
@@ -367,6 +373,7 @@ async def test_async_remove_tracked_entity_removes_orphan_devices(mock_hass) -> 
 
     entity_registry.async_remove.assert_called_once_with("device_tracker.phone")
     device_registry.async_remove_device.assert_called_once_with("device-1")
+    coordinator.async_forget_devices.assert_called_once_with({"aa:bb:cc:dd:ee:ff"})
 
 
 @pytest.mark.asyncio
@@ -375,11 +382,15 @@ async def test_async_remove_tracked_entity_handles_missing_and_empty_mac(
 ) -> None:
     """Missing MAC input should no-op and unmatched MACs should raise."""
     hass = _hass(mock_hass)
+    hass.config_entries.async_entries = Mock(return_value=[])
     entity_registry = Mock()
     entity_registry.entities = {}
 
-    with patch(
-        "custom_components.zte_tracker.er.async_get", return_value=entity_registry
+    with (
+        patch(
+            "custom_components.zte_tracker.er.async_get", return_value=entity_registry
+        ),
+        patch("custom_components.zte_tracker.dr.async_get", return_value=Mock()),
     ):
         await zte_init.async_remove_tracked_entity(_call(hass, {}))
         with pytest.raises(HomeAssistantError, match="No entity found"):
@@ -491,3 +502,156 @@ def test_setup_services_registers_all_service_handlers(mock_hass) -> None:
     assert hass.services.async_register.call_count == 5
     register_calls = hass.services.async_register.call_args_list
     assert register_calls[-1].kwargs["supports_response"] is SupportsResponse.OPTIONAL
+
+def _client_device(mac="aa:bb", device_id="client"):
+    return SimpleNamespace(
+        id=device_id,
+        identifiers={(DOMAIN, "entry-1_" + mac.upper().replace(":", "_"))},
+        connections={("mac", mac)},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("router", "listed", "register_new", "allowed"),
+    [
+        (True, set(), True, False),
+        (False, {"aa:bb"}, True, False),
+        (False, {"aa:bb"}, False, True),
+        (False, set(), True, True),
+    ],
+)
+async def test_async_remove_config_entry_device(
+    mock_hass, router, listed, register_new, allowed
+) -> None:
+    """A client device is deletable unless the next poll would re-create it."""
+    hass = _hass(mock_hass)
+    coordinator = _coordinator()
+    coordinator.register_new_devices = register_new
+    coordinator.last_scan_macs = set()
+    coordinator.async_forget_devices = Mock()
+    # The MAC is listed by a second router: its poll would re-create the tracker too.
+    other = _coordinator()
+    other.register_new_devices = register_new
+    other.last_scan_macs = listed
+    other.async_forget_devices = Mock()
+    hass.data[DOMAIN] = {"entry-1": coordinator, "entry-2": other, "yaml_config": {}}
+    device = _client_device()
+    if router:
+        device.identifiers = {(DOMAIN, "entry-1")}
+
+    result = await zte_init.async_remove_config_entry_device(
+        hass, SimpleNamespace(entry_id="entry-1"), device
+    )
+
+    assert result is allowed
+    if allowed:
+        coordinator.async_forget_devices.assert_called_once_with({"aa:bb"})
+    else:
+        coordinator.async_forget_devices.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [set(), {"aa:bb:cc:dd:ee:ff"}])
+async def test_async_remove_tracked_entity_device_without_entity(
+    mock_hass, listed
+) -> None:
+    """A client device without its tracker is removed by MAC, never the router,
+    and not while the router still lists it."""
+    hass = _hass(mock_hass)
+    coordinator = _coordinator()
+    coordinator.register_new_devices = True
+    coordinator.last_scan_macs = listed
+    coordinator.async_forget_devices = Mock()
+    hass.data[DOMAIN] = {"entry-1": coordinator, "yaml_config": {}}
+    hass.config_entries.async_entries = Mock(
+        return_value=[SimpleNamespace(entry_id="entry-1")]
+    )
+    entity_registry = Mock()
+    entity_registry.entities = {}
+    device_registry = Mock()
+    router = _client_device("aa:bb:cc:dd:ee:ff", "router")
+    router.identifiers = {(DOMAIN, "entry-1")}
+
+    with (
+        patch(
+            "custom_components.zte_tracker.er.async_get", return_value=entity_registry
+        ),
+        patch(
+            "custom_components.zte_tracker.dr.async_get", return_value=device_registry
+        ),
+        patch(
+            "custom_components.zte_tracker.dr.async_entries_for_config_entry",
+            return_value=[_client_device("aa:bb:cc:dd:ee:ff"), router],
+        ),
+    ):
+        if listed:
+            with pytest.raises(HomeAssistantError, match="still listed"):
+                await zte_init.async_remove_tracked_entity(
+                    _call(hass, {"mac": "AA:BB:CC:DD:EE:FF"})
+                )
+            device_registry.async_remove_device.assert_not_called()
+            coordinator.async_forget_devices.assert_not_called()
+            return
+        await zte_init.async_remove_tracked_entity(
+            _call(hass, {"mac": "AA:BB:CC:DD:EE:FF"})
+        )
+
+    device_registry.async_remove_device.assert_called_once_with("client")
+    coordinator.async_forget_devices.assert_called_once_with({"aa:bb:cc:dd:ee:ff"})
+
+
+@pytest.mark.asyncio
+async def test_async_remove_tracked_entity_matches_lower_case_unique_id(
+    mock_hass,
+) -> None:
+    """A tracker stored with a lower-case MAC is still found."""
+    hass = _hass(mock_hass)
+    hass.config_entries.async_entries = Mock(return_value=[])
+    entity_registry = Mock()
+    entity_registry.entities = {
+        "device_tracker.phone": SimpleNamespace(
+            domain="device_tracker",
+            platform=DOMAIN,
+            unique_id="aa:bb:cc:dd:ee:ff",
+            device_id=None,
+        )
+    }
+
+    with (
+        patch(
+            "custom_components.zte_tracker.er.async_get", return_value=entity_registry
+        ),
+        patch("custom_components.zte_tracker.dr.async_get", return_value=Mock()),
+    ):
+        await zte_init.async_remove_tracked_entity(
+            _call(hass, {"mac": "AA-BB-CC-DD-EE-FF"})
+        )
+
+    entity_registry.async_remove.assert_called_once_with("device_tracker.phone")
+
+
+@pytest.mark.parametrize(
+    ("device", "detached"),
+    [
+        # HA < 2026.11: one device shared by several integrations.
+        (SimpleNamespace(config_entries={"entry-1", "other"}), True),
+        (SimpleNamespace(config_entries={"entry-1"}), False),
+        # HA 2026.11+: every config entry has its own device.
+        (SimpleNamespace(config_entry_id="entry-1"), False),
+    ],
+)
+def test_remove_client_device_keeps_other_integrations(device, detached) -> None:
+    """Only this entry is detached from a device another integration also uses."""
+    device_registry = Mock()
+    device_registry.async_get.return_value = device
+
+    zte_init._remove_client_device(device_registry, "device-1", "entry-1")
+
+    if detached:
+        device_registry.async_update_device.assert_called_once_with(
+            "device-1", remove_config_entry_id="entry-1"
+        )
+        device_registry.async_remove_device.assert_not_called()
+    else:
+        device_registry.async_remove_device.assert_called_once_with("device-1")

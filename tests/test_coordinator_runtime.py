@@ -686,3 +686,25 @@ def test_unchanged_scan_interval_keeps_adaptive_progress(mock_hass) -> None:
 
     coordinator.set_scan_interval(ADAPTIVE_FAST)
     assert coordinator._stable_count == 0
+
+
+def test_async_forget_devices_drops_mac_from_cache_and_data(mock_hass) -> None:
+    """A forgotten MAC must not come back from the cache on the next poll."""
+    coordinator = _make_coordinator(mock_hass, _entry(), _client())
+    coordinator._device_cache = {"AA:BB": {"name": "Gone"}, "CC:DD": {"name": "Kept"}}
+    coordinator.data = {"devices": {"AA:BB": {"name": "Gone"}, "CC:DD": {"name": "Kept"}}}
+
+    coordinator.async_forget_devices({"aa:bb"})
+
+    assert list(coordinator._device_cache) == ["CC:DD"]
+    assert list(coordinator.data["devices"]) == ["CC:DD"]
+
+
+def test_merge_records_only_macs_listed_by_the_router(mock_hass) -> None:
+    """Cached devices the router no longer lists are not in last_scan_macs."""
+    coordinator = _make_coordinator(mock_hass, _entry(), _client())
+    coordinator._device_cache = {"CC:DD": {"name": "Gone", "active": False}}
+
+    coordinator._merge_device_data([{"MACAddress": "AA:BB", "Active": False}])
+
+    assert coordinator.last_scan_macs == {"aa:bb"}
