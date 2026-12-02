@@ -5,11 +5,15 @@ about "no value from the router comes back" lives in the fuzz property.
 """
 
 import json
+import sys
 import time
+from pathlib import Path
 from unittest import TestCase
 
 import _stub
-from test_router_details_parsing import _load_client
+
+sys.path.insert(0, str(Path(__file__).parent / "zteclient"))
+from test_router_details_parsing import _load_client  # noqa: E402
 
 
 def _load():

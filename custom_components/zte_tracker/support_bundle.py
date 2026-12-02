@@ -333,9 +333,7 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
         "case": "upper" if mac == mac.upper() else "lower",
     }
 
-    def agent_url(
-        action: str | None, agent: str = mac, safe: str = ":"
-    ) -> str:
+    def agent_url(action: str | None, agent: str = mac, safe: str = ":") -> str:
         return (
             f"{base}menuData&_tag={topo_tag}&ParentID={quote(agent, safe=safe)}"
             f"{f'&Action={action}' if action else ''}&_={client.get_guid()}"
