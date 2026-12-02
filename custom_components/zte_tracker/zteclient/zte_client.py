@@ -12,7 +12,7 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 import warnings
 import xml.etree.ElementTree as ET
 
@@ -146,6 +146,10 @@ _MODELS["H6745V3"] = {
     # WAN_internet, so pick the Connected one. Opt-in per model.
     "prefer_connected_wan": True,
     "tag_wan_traffic_data": "eth_sfp_interface_status_lua.lua",
+    # topo_lua.lua lists only the mesh nodes here; each agent's clients come
+    # from a second request, see _fetch_agent_clients (#135).
+    "topo_data_tag": "topo_lua.lua",
+    "topo_agent_clients": True,
 }
 # Distinct model, not a plain F6640 alias: only confirmed F680 units expose
 # parental-control data in firewall_parentctrl_lua.lua, so probing and switch
@@ -231,6 +235,9 @@ class zteClient:
     ) -> None:
         """Initialize the client."""
         self.statusmsg: str | None = None
+        # Action that returned an agent's clients, and the ones the topology page names (#135).
+        self._agent_action: str | None = None
+        self._page_actions: list[str] = []
         self.host = host
         self.username = username
         self.password = password
@@ -971,12 +978,17 @@ class zteClient:
         """
         try:
             # Navigate to topology context (like clicking "Topology" tab)
-            self.session.get(
+            view = self.session.get(
                 f"{self.base_url}/?_type=menuView&_tag=mmTopology"
                 f"&Menu3Location=0&_={self.get_guid()}",
                 verify=self.verify_ssl,
                 timeout=10,
             )
+            if self.paths.get("topo_agent_clients"):
+                self._page_actions = self.agent_actions_in(view.text)[:3]
+                _LOGGER.debug(
+                    "Topology page actions: %s", self.all_actions_in(view.text)
+                )
 
             r = self.session.get(
                 f"{self.base_url}/?_type=menuData&_tag={topo_tag}"
@@ -994,8 +1006,12 @@ class zteClient:
                 return None
 
             data = json.loads(text)
-            devices = self._parse_topology_json(data)
-            if devices:
+            if self.paths.get("topo_agent_clients"):
+                devices = self._fetch_agent_clients(topo_tag, data)
+            else:
+                devices = self._parse_topology_json(data)
+            # Agents that answered with no clients are a valid, empty result
+            if devices or (devices is not None and self.paths.get("topo_agent_clients")):
                 _LOGGER.info("Topology returned %d mesh devices (inline)", len(devices))
                 self._topo_failures = 0
                 self.statusmsg = "OK"
@@ -1016,6 +1032,216 @@ class zteClient:
             self._topo_failures = failures + 1
             self._topo_last_fail = time.time()
             return None
+
+    _OUTLINE_KEYS = re.compile(
+        r"^(?:lan|master|wlan[256]G|controllerData|agentlay\d|IF_ERROR(?:STR|TYPE|ID|PARAM))$"
+    )
+    _OUTLINE_ENUM = re.compile(r"^[A-Za-z0-9_.+-]{1,16}$")
+
+    @staticmethod
+    def _json_outline(value: Any, depth: int = 2) -> Any:
+        """Shape of a JSON value for the debug log: known keys and types, no client data.
+
+        Other keys are only counted (a reply can be keyed by MAC or hostname).
+        ``IF_ERROR*`` values are shown when short and plain, so a refusal reads as one.
+        """
+        if isinstance(value, dict):
+            if depth <= 0:
+                return f"dict[{len(value)}]"
+            out: dict[str, Any] = {}
+            other = 0
+            for k, v in value.items():
+                if not zteClient._OUTLINE_KEYS.match(str(k)):
+                    other += 1
+                elif str(k).startswith("IF_ERROR") and isinstance(v, (str, int)):
+                    text = str(v)
+                    out[str(k)] = text if zteClient._OUTLINE_ENUM.match(text) else "str"
+                else:
+                    out[str(k)] = zteClient._json_outline(v, depth - 1)
+            if other:
+                out["+other_keys"] = other
+            return out
+        if isinstance(value, list):
+            return f"list[{len(value)}]"
+        return type(value).__name__
+
+    # Read-only names only: the page also has write actions (SET_ALIAS) that must never be tried.
+    _AGENT_ACTION_RE = re.compile(r"ParentID=[^;\n]{0,80}?&Action=(Get[A-Za-z0-9_]+)")
+    _AGENT_ACTION_DEFAULTS = ("GetPopData", "GetTopoData")
+
+    _ANY_ACTION_RE = re.compile(r"[&?]Action=([A-Za-z_]\w{0,40})")
+
+    @classmethod
+    def all_actions_in(cls, page: Any) -> list[str]:
+        """Every Action name the page mentions, for the log and the bundle only."""
+        if not isinstance(page, str):
+            return []
+        return list(dict.fromkeys(cls._ANY_ACTION_RE.findall(page)))[:15]
+
+    @classmethod
+    def agent_actions_in(cls, page: Any) -> list[str]:
+        """Action names the topology page itself sends together with a ParentID."""
+        if not isinstance(page, str):
+            return []
+        return list(dict.fromkeys(cls._AGENT_ACTION_RE.findall(page)))
+
+    def _agent_action_candidates(self) -> list[str]:
+        """The action that worked last, then the page's own, then the known ones."""
+        ordered = [
+            self._agent_action,
+            *self._page_actions,
+            *self._AGENT_ACTION_DEFAULTS,
+        ]
+        return list(dict.fromkeys(a for a in ordered if a))
+
+    def _request_agent_sections(
+        self, topo_tag: str, agent_mac: str
+    ) -> dict[str, Any] | None:
+        """Ask for one agent's clients; the sections dict, or None.
+
+        The router answers an action it does not know with the plain topology
+        (#135: HTTP 200 with none of the expected sections), so each candidate
+        action is tried until one returns client sections, and that one is
+        remembered. A session error is retried once after re-opening the
+        topology page, the way the Web UI reaches it. Each failure logs what
+        the router sent instead.
+        """
+        session_error = False
+        for attempt in (1, 2):
+            if attempt == 2:
+                if not session_error:
+                    break
+                self.session.get(
+                    f"{self.base_url}/?_type=menuView&_tag=mmTopology"
+                    f"&Menu3Location=0&_={self.get_guid()}",
+                    verify=self.verify_ssl,
+                    timeout=10,
+                )
+            for action in self._agent_action_candidates():
+                r = self.session.get(
+                    f"{self.base_url}/?_type=menuData&_tag={topo_tag}"
+                    f"&ParentID={quote(agent_mac, safe=':')}&Action={action}"
+                    f"&_={self.get_guid()}",
+                    verify=self.verify_ssl,
+                    timeout=10,
+                )
+                self.log_request(r)
+                text = r.text
+                if "SessionTimeout" in text or "<html" in text[:500].lower():
+                    _LOGGER.debug(
+                        "Topology agent clients (try %d, %s): error response, %d bytes",
+                        attempt,
+                        action,
+                        len(text),
+                    )
+                    if "SessionTimeout" in text:
+                        session_error = True
+                        break
+                    continue
+                try:
+                    sections = json.loads(text)
+                except json.JSONDecodeError:
+                    _LOGGER.debug(
+                        "Topology agent clients (try %d, %s): non-JSON, %d bytes, starts %r",
+                        attempt,
+                        action,
+                        len(text),
+                        text[:1],
+                    )
+                    continue
+                if isinstance(sections, dict) and any(
+                    k in sections for k in ("lan", "wlan2G", "wlan5G")
+                ):
+                    if action != self._agent_action:
+                        _LOGGER.info("Mesh agent clients are read with Action=%s", action)
+                        self._agent_action = action
+                    return sections
+                _LOGGER.debug(
+                    "Topology agent clients (try %d, %s): unexpected response, "
+                    "status %s, %d bytes, %s",
+                    attempt,
+                    action,
+                    r.status_code,
+                    len(text),
+                    self._json_outline(sections),
+                )
+        return None
+
+    def _fetch_agent_clients(
+        self, topo_tag: str, data: dict
+    ) -> list[dict[str, Any]] | None:
+        """Fetch the clients of every mesh agent (H6745V3, #135).
+
+        ``topo_lua.lua`` answers ``controllerData`` plus ``agentlay1``,
+        ``agentlay2``, ... with one entry per agent and no clients. Each agent
+        is then asked for its own clients, as the Web UI does::
+
+            topo_lua.lua&ParentID=<agent MAC>&Action=<name the page uses>
+            -> {"lan": {...}, "wlan2G": {...}, "wlan5G": {...}, "master": {...}}
+
+        Returns None unless every agent answered, so a failed agent never
+        leaves its clients labelled as the controller's.
+        """
+        controller = data.get("controllerData")
+        controller_name = (
+            controller.get("DeviceName") if isinstance(controller, dict) else None
+        ) or "Controller"
+
+        agents = [
+            agent
+            for key in sorted(data)
+            if key.startswith("agentlay") and isinstance(data[key], list)
+            for agent in data[key]
+            if isinstance(agent, dict) and agent.get("MacAddr")
+        ]
+        if not agents:
+            return None
+
+        _LOGGER.debug(
+            "Topology: %d agent(s): %s",
+            len(agents),
+            [a.get("DeviceName") or a.get("instID") for a in agents],
+        )
+
+        devices: list[dict[str, Any]] = []
+        for agent in agents:
+            agent_mac = str(agent["MacAddr"])
+            sections = self._request_agent_sections(topo_tag, agent_mac)
+            if sections is None:
+                return None
+            node = agent.get("DeviceName") or agent.get("instID") or agent_mac
+
+            for section, network_type, default_access in (
+                ("lan", "LAN", "0"),
+                ("wlan2G", "WLAN", "1"),
+                ("wlan5G", "WLAN", "2"),
+            ):
+                clients = sections.get(section)
+                if not isinstance(clients, dict):
+                    continue
+                for entry in clients.values():
+                    # MGET_INST_NUM and other non-client entries are not dicts
+                    if not isinstance(entry, dict) or not entry.get("MacAddr"):
+                        continue
+                    devices.append(
+                        {
+                            "MACAddress": str(entry["MacAddr"]).upper(),
+                            "HostName": entry.get("HostName", ""),
+                            "IPAddress": entry.get("IpAddr", ""),
+                            "Active": True,
+                            "IconType": "",
+                            "NetworkType": network_type,
+                            "_AccessType": str(entry.get("AccessType", default_access)),
+                            "Port": entry.get("Essid", ""),
+                            "LinkTime": "",
+                            "ConnectTime": "",
+                            "MeshNode": node,
+                            "_MeshOverlay": True,
+                            "_ControllerNode": controller_name,
+                        }
+                    )
+
+        return devices
 
     def _parse_topology_json(self, data: dict) -> list[dict[str, Any]] | None:
         """Parse mesh topology JSON into the standard device list format.
@@ -2060,7 +2286,7 @@ class zteClient:
         _LOGGER.debug(
             "Request %d URL: %s Headers: %s",
             r.status_code,
-            r.request.url,
+            re.sub(r"(ParentID=)[^&]*", r"\1<mac>", str(r.request.url)),
             safe_headers,
         )
 

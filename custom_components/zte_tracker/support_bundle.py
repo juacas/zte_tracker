@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from .support_shape import (
     describe,
@@ -33,6 +35,8 @@ WALK_DEADLINE = 120
 FIXED_PROBES: dict[str, tuple[str, str]] = {
     "device_info": ("menuData", "devmgr_statusmgr_lua.lua"),
     "device_info_view": ("menuView", "statusMgr&Menu3Location=0"),
+    # view first: topo_lua.lua answers SessionTimeout on H6745V3 without it (#135)
+    "topology_view": ("menuView", "mmTopology&Menu3Location=0"),
     "topology": ("menuData", "topo_lua.lua"),
     "lan_view": ("menuView", "localNetStatus"),
     "wan_sfp_view": ("menuView", "ethSfpWanStatus&Menu3Location=0"),
@@ -268,6 +272,130 @@ def _fetch(client: Any, url: str) -> dict[str, Any]:
             except Exception:  # noqa: BLE001 - best effort cleanup
                 _LOGGER.debug("Support bundle: closing a probe response failed")
     return entry
+
+
+def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -> None:
+    """Describe the per-agent clients answer of a mesh router (#135).
+
+    The agent's MAC is read from ``topo_lua.lua`` and only ever sent back to
+    the router; the file keeps the structure of each answer, nothing else. The
+    request is sent the way the integration sends it and in two variants, so one
+    export shows which form the router accepts.
+    """
+    if not (getattr(client, "paths", None) or {}).get("topo_agent_clients"):
+        return
+    result: dict[str, Any] = {}
+    bundle["topology_agent_clients"] = result
+    if time.monotonic() > deadline:
+        result["truncated"] = True
+        return
+    try:
+        base = f"{client.base_url}/?_type="
+        view = f"{base}menuView&_tag=mmTopology&Menu3Location=0&_={client.get_guid()}"
+        topo_tag = client.paths.get("topo_data_tag", "topo_lua.lua")
+        page = client.session.get(view, verify=client.verify_ssl, timeout=PROBE_TIMEOUT)
+        page_text = getattr(page, "text", None)
+        page_actions = client.agent_actions_in(page_text)
+        every_action = client.all_actions_in(page_text)
+        nodes = client.session.get(
+            f"{base}menuData&_tag={topo_tag}&_={client.get_guid()}",
+            verify=client.verify_ssl,
+            timeout=PROBE_TIMEOUT,
+        )
+        data = json.loads(nodes.text)
+        if not isinstance(data, dict):
+            result["skipped"] = "not_a_dict"
+            return
+        agents = [
+            agent
+            for key in sorted(data)
+            if key.startswith("agentlay") and isinstance(data[key], list)
+            for agent in data[key]
+            if isinstance(agent, dict) and agent.get("MacAddr")
+        ]
+        controller = data.get("controllerData")
+    except Exception as err:  # noqa: BLE001 - one probe never loses the export
+        result["skipped"] = type(err).__name__
+        return
+    result["agents"] = len(agents)
+    # Names the topology page itself sends with a ParentID, and which one the client settled on.
+    result["page_actions"] = [safe_name(a) for a in page_actions]
+    # Every Action name in the page, tried or not, so an unexpected name still shows up.
+    result["page_all_actions"] = [safe_name(a) for a in every_action]
+    result["action_in_use"] = (
+        safe_name(client._agent_action) if client._agent_action else None
+    )
+    if not agents:
+        return
+    mac = str(agents[0]["MacAddr"])
+    result["mac_format"] = {
+        "separator": ":" if ":" in mac else "-" if "-" in mac else "none",
+        "case": "upper" if mac == mac.upper() else "lower",
+    }
+
+    def agent_url(action: str | None, agent: str = mac, safe: str = ":") -> str:
+        return (
+            f"{base}menuData&_tag={topo_tag}&ParentID={quote(agent, safe=safe)}"
+            f"{f'&Action={action}' if action else ''}&_={client.get_guid()}"
+        )
+
+    # Read-only actions only. The first is what the integration sends first.
+    main = (client._agent_action_candidates() or ["GetPopData"])[0]
+    extra = [
+        a
+        for a in dict.fromkeys(
+            ["GetPopData", "GetTopoData", "GetALLClients", "GetALLAP", *page_actions]
+        )
+        if a != main
+    ][:5]
+
+    flipped = mac.lower() if mac == mac.upper() else mac.upper()
+    steps = (
+        ("as_sent", None, agent_url(main)),
+        ("without_action", None, agent_url(None)),
+        *((f"action_{safe_name(a)}", None, agent_url(a)) for a in extra),
+        ("colon_encoded", None, agent_url(main, safe="")),
+        ("other_letter_case", None, agent_url(main, agent=flipped)),
+        ("after_reopening_the_view", view, agent_url(main)),
+    )
+    # Other values the page could use as ParentID: the controller's MAC and any
+    # other id-like field of the agent. Only the field names are recorded.
+    others: list[tuple[str, str]] = []
+    if isinstance(controller, dict) and controller.get("MacAddr"):
+        others.append(("controller_mac", str(controller["MacAddr"])))
+    for field, value in agents[0].items():
+        if (
+            field != "MacAddr"
+            and isinstance(value, (str, int))
+            and not isinstance(value, bool)
+            and str(value)
+            and re.search(r"(?:^_?inst|id$|mac|serial)", field, re.IGNORECASE)
+            and not re.search(r"ssid", field, re.IGNORECASE)
+        ):
+            others.append((safe_name(field), str(value)))
+    seen = {mac.lower()}
+    unique: list[tuple[str, str]] = []
+    for field, value in others:
+        if value.lower() not in seen:
+            seen.add(value.lower())
+            unique.append((field, value))
+    steps += tuple(
+        (f"parent_id_{i}_{field}", None, agent_url(main, agent=value))
+        for i, (field, value) in enumerate(unique[:4])
+    )
+    for name, reopen, url in steps:
+        if time.monotonic() > deadline:
+            result["truncated"] = True
+            return
+        if reopen:
+            try:
+                client.session.get(
+                    reopen, verify=client.verify_ssl, timeout=PROBE_TIMEOUT
+                )
+            except OSError as err:
+                result[name] = {"error": type(err).__name__}
+                continue
+        result[name] = _fetch(client, url)
 
 
 # Caps the walk: a router mentioning every menu page on every response could otherwise queue an unbounded crawl.
@@ -528,6 +656,7 @@ def build_bundle(client: Any) -> dict[str, Any]:
             entry.update(_fetch(client, url))
             bundle["probes"][name] = entry
 
+        _probe_agent_clients(client, bundle, deadline)
         _discover(client, bundle, deadline)
 
         bundle["analysis"] = _analyse(bundle)

@@ -177,6 +177,64 @@ def test_enrich_topology_merges_ports_and_ssids(mock_hass) -> None:
     assert merged[1]["Port"] == "SSID1"
 
 
+def test_enrich_topology_overlay_labels_legacy_devices(mock_hass) -> None:
+    """H6745V3 (#135): agent clients get their agent, the rest the controller."""
+    coordinator = _make_coordinator(mock_hass, _entry(), _client())
+    legacy_devices = [
+        {"MACAddress": "AA:AA", "Port": "SSID1", "NetworkType": "WLAN"},
+        {"MACAddress": "bb:bb", "Port": "LAN1", "NetworkType": "LAN"},
+    ]
+    overlay = [
+        {
+            "MACAddress": "BB:BB",
+            "NetworkType": "WLAN",
+            "Port": "SSID2",
+            "MeshNode": "ZTE:AGENT",
+            "_MeshOverlay": True,
+            "_ControllerNode": "ZTE:CTRL",
+        },
+        {
+            "MACAddress": "CC:CC",
+            "HostName": "only-on-agent",
+            "MeshNode": "ZTE:AGENT",
+            "_MeshOverlay": True,
+            "_ControllerNode": "ZTE:CTRL",
+        },
+    ]
+
+    merged = coordinator._enrich_topology(overlay, legacy_devices)
+
+    assert [(d["MACAddress"], d["MeshNode"]) for d in merged] == [
+        ("AA:AA", "ZTE:CTRL"),
+        ("bb:bb", "ZTE:AGENT"),
+        ("CC:CC", "ZTE:AGENT"),
+    ]
+    assert merged[0]["Port"] == "SSID1"
+    assert merged[0]["NetworkType"] == "WLAN"
+    assert (merged[1]["NetworkType"], merged[1]["Port"]) == ("WLAN", "SSID2")
+    assert not any("_MeshOverlay" in d or "_ControllerNode" in d for d in merged)
+
+
+def test_enrich_topology_overlay_keeps_legacy_port_without_essid(mock_hass) -> None:
+    """An agent LAN client has no SSID, so it keeps the controller's port (#135)."""
+    coordinator = _make_coordinator(mock_hass, _entry(), _client())
+    legacy_devices = [{"MACAddress": "AA", "Port": "LAN1", "NetworkType": "LAN"}]
+    overlay = [
+        {
+            "MACAddress": "AA",
+            "NetworkType": "LAN",
+            "Port": "",
+            "MeshNode": "ZTE:AGENT",
+            "_MeshOverlay": True,
+            "_ControllerNode": "ZTE:CTRL",
+        }
+    ]
+
+    merged = coordinator._enrich_topology(overlay, legacy_devices)
+
+    assert (merged[0]["NetworkType"], merged[0]["Port"]) == ("LAN", "LAN1")
+
+
 @pytest.mark.asyncio
 async def test_async_update_data_returns_cached_paused_state(mock_hass) -> None:
     """Paused scans should expose cached devices without touching the router."""
@@ -213,6 +271,52 @@ async def test_async_update_data_legacy_path_uses_cache_on_failure(mock_hass) ->
     assert result["devices"] == {"AA": {"name": "Phone", "active": False}}
     assert result["router_info"]["status"] == "unavailable"
     client.logout.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_poll_and_device_count_changes_are_remembered(mock_hass) -> None:
+    """Diagnostics can say why the router was unavailable and when the count moved (#135)."""
+    rows = [
+        {"HostName": "a", "MACAddress": "AA:01", "Active": True, "NetworkType": "LAN"},
+        {"HostName": "b", "MACAddress": "AA:02", "Active": True, "NetworkType": "WLAN"},
+    ]
+    client = _client(
+        get_devices_response=Mock(side_effect=[rows, rows, None, rows[:1]]),
+        get_wan_status=Mock(return_value={}),
+        get_router_details=Mock(return_value={}),
+    )
+    client.host = "zte.example.org"
+    client.statusmsg = "Cannot connect to router at zte.example.org. Please check network"
+    coordinator = _make_coordinator(mock_hass, _entry(), client)
+
+    for _ in range(4):
+        await coordinator._async_update_data()
+
+    assert [(c["lan"], c["wlan"], c["listed"]) for c in coordinator._count_changes] == [
+        (1, 1, 2),
+        (1, 0, 1),
+    ]
+    assert len(coordinator._failure_log) == 1
+    assert coordinator._failure_log[0]["reason"] == "cannot_connect"
+    assert "zte.example.org" not in str(coordinator._failure_log)
+
+
+@pytest.mark.asyncio
+async def test_exception_after_the_device_fetch_is_named_in_the_failure_log(
+    mock_hass,
+) -> None:
+    """The statusmsg still says OK when a later step raised (#135); keep the class."""
+    client = _client(
+        get_devices_response=Mock(return_value=[{"MACAddress": "AA:01"}]),
+        get_wan_status=Mock(side_effect=KeyError("boom")),
+    )
+    client.statusmsg = "OK"
+    coordinator = _make_coordinator(mock_hass, _entry(), client)
+
+    await coordinator._async_update_data()
+
+    assert coordinator._failure_log[0]["reason"] == "no_device_data"
+    assert coordinator._failure_log[0]["exception"] == "KeyError"
 
 
 @pytest.mark.asyncio

@@ -5,10 +5,15 @@ about "no value from the router comes back" lives in the fuzz property.
 """
 
 import json
+import sys
 import time
+from pathlib import Path
 from unittest import TestCase
 
 import _stub
+
+sys.path.insert(0, str(Path(__file__).parent / "zteclient"))
+from test_router_details_parsing import _load_client  # noqa: E402
 
 
 def _load():
@@ -142,12 +147,22 @@ class _Router:
         self.login_data = None
         self.session = self
         self.logged_out = False
+        self.urls: list[str] = []
 
     def get(self, url, verify=True, timeout=None, **kwargs):
+        self.urls.append(url)
         for fragment, response in self.routes.items():
             if fragment in url:
                 return response
         return self.default
+
+    _agent_action = None
+
+    agent_actions_in = staticmethod(_load_client().agent_actions_in)
+    all_actions_in = staticmethod(_load_client().all_actions_in)
+
+    def _agent_action_candidates(self):
+        return ["GetPopData", "GetTopoData"]
 
     def _setup_session(self):
         self.session = self
@@ -252,6 +267,79 @@ class TestOpenIssues(BundleTest):
         bundle = self.bundle(router)
 
         self.assertIn("F680_parentctrl", bundle["probes"])
+
+    def test_issue_135_agent_clients_are_described_in_variants(self):
+        nodes = {
+            "controllerData": {"MacAddr": "aa:bb:cc:00:00:01"},
+            "agentlay1": [
+                {
+                    "MacAddr": "aa:bb:cc:00:00:02",
+                    "DeviceName": "agent",
+                    "instID": "MESH.AGENT.1",
+                    "SSID": "my-wifi",
+                    "Hidden": True,
+                    "AgentID": "mesh.agent.1",
+                }
+            ],
+        }
+        clients = {"wlan2G": {"1": {"MacAddr": "aa:bb:cc:00:00:09", "HostName": "h"}}}
+        router = _Router(
+            {
+                "ParentID=aa:bb:cc:00:00:02&Action=GetPopData": _Response(
+                    json.dumps(clients), content_type="application/json"
+                ),
+                "ParentID=aa:bb:cc:00:00:02": _Response(
+                    json.dumps({"IF_ERRORSTR": "SUCC"}),
+                    content_type="application/json",
+                ),
+                "topo_lua.lua": _Response(
+                    json.dumps(nodes), content_type="application/json"
+                ),
+                "_tag=mmTopology": _Response(
+                    'u = b + "&ParentID=" + id + "&Action=GetAgentData";'
+                    'u = b + "&ParentID=" + id + "&Action=SET_ALIAS";'
+                ),
+            }
+        )
+        router.paths = {**PROFILES["H288A"], "topo_agent_clients": True}
+
+        probe = self.bundle(router)["topology_agent_clients"]
+
+        self.assertEqual(probe["agents"], 1)
+        self.assertEqual(probe["page_actions"], ["GetAgentData"])
+        self.assertEqual(probe["page_all_actions"], ["GetAgentData", "SET_ALIAS"])
+        self.assertIn("action_GetAgentData", probe)
+        self.assertIn("wlan2G", json.dumps(probe["as_sent"]["structure"]))
+        self.assertNotIn("wlan2G", json.dumps(probe["without_action"]["structure"]))
+        self.assertNotIn("wlan2G", json.dumps(probe["action_GetTopoData"]["structure"]))
+        self.assertIn("action_GetALLClients", probe)
+        self.assertNotIn("SET_ALIAS", "\n".join(router.urls))
+        self.assertIn("wlan2G", json.dumps(probe["after_reopening_the_view"]["structure"]))
+        self.assertEqual(probe["mac_format"], {"separator": ":", "case": "lower"})
+        for name in ("colon_encoded", "other_letter_case"):
+            self.assertIn(name, probe)
+        self.assertIn("parent_id_0_controller_mac", probe)
+        self.assertIn("parent_id_1_instID", probe)
+        sent = "\n".join(router.urls)
+        self.assertIn("ParentID=aa:bb:cc:00:00:01&", sent)
+        self.assertIn("ParentID=MESH.AGENT.1&", sent)
+        self.assertNotIn("MESH.AGENT.1", json.dumps(probe))
+        self.assertNotIn("parent_id_2", probe)
+        self.assertNotIn("aa:bb:cc", json.dumps(probe).lower())
+
+    def test_agent_clients_probe_survives_a_non_object_topology_answer(self):
+        router = _Router(
+            {"topo_lua.lua": _Response("null", content_type="application/json")}
+        )
+        router.paths = {**PROFILES["H288A"], "topo_agent_clients": True}
+
+        probe = self.bundle(router)["topology_agent_clients"]
+
+        self.assertEqual(probe["skipped"], "not_a_dict")
+
+    def test_agent_clients_are_not_probed_for_other_profiles(self):
+        router = _Router({})
+        self.assertNotIn("topology_agent_clients", self.bundle(router))
 
     def test_issue_40_an_empty_answer_is_not_a_match(self):
         """Connects, lists no devices. The envelope must not count as records."""

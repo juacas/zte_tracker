@@ -41,6 +41,10 @@ class _FakeCoordinator:
     _mesh_topology = False
     _device_cache = {"aa:bb:cc:dd:ee:ff": {}}
     _topo_failures = 0
+    _failure_log = [
+        {"at": "2026-12-01T10:00:00", "reason": "lan_devices_failed", "exception": None, "session_reuse": True}
+    ]
+    _count_changes = [{"at": "2026-12-01T10:00:00", "lan": 8, "wlan": 16, "listed": 24, "total": 24, "with_mesh_node": 0}]
 
     def settings_summary(self):
         return {
@@ -111,6 +115,9 @@ class _FakeHass:
             path=lambda *parts: os.path.join(root, *parts)
         )
 
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
 
 class TestDiagnostics(TestCase):
     def setUp(self) -> None:
@@ -122,6 +129,13 @@ class TestDiagnostics(TestCase):
             )
         )
         self.blob = json.dumps(self.result)
+
+    def test_reports_recent_failures_and_device_count_changes(self):
+        coordinator = self.result["coordinator"]
+        self.assertEqual(
+            coordinator["recent_failures"][0]["reason"], "lan_devices_failed"
+        )
+        self.assertEqual(coordinator["device_count_changes"][0]["wlan"], 16)
 
     def test_credentials_are_redacted(self):
         self.assertNotIn("fixture-not-a-real-password", self.blob)
