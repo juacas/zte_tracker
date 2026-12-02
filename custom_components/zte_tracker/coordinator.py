@@ -378,12 +378,16 @@ class ZteDataCoordinator(DataUpdateCoordinator):
             mac = str(device.get("MACAddress", "")).upper()
             seen.add(mac)
             agent_device = agent_by_mac.get(mac)
-            merged.append(
-                {
-                    **device,
-                    "MeshNode": agent_device["MeshNode"] if agent_device else controller,
-                }
-            )
+            entry = {
+                **device,
+                "MeshNode": agent_device["MeshNode"] if agent_device else controller,
+            }
+            if agent_device:
+                # The controller lists an agent's Wi-Fi client as a wired one
+                entry["NetworkType"] = agent_device["NetworkType"]
+                if agent_device.get("Port"):
+                    entry["Port"] = agent_device["Port"]
+            merged.append(entry)
         for mac, agent_device in agent_by_mac.items():
             if mac not in seen:
                 merged.append(

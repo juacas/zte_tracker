@@ -199,7 +199,9 @@ async def async_get_config_entry_diagnostics(
     }
 
     # A pointer, not the contents.
-    diagnostics["support_bundle"] = _support_bundle_hint(hass)
+    diagnostics["support_bundle"] = await hass.async_add_executor_job(
+        _support_bundle_hint, hass
+    )
 
     # Everything the router reported that is not identity: CPU, memory, uptime,
     # WAN link state, traffic counters.

@@ -115,6 +115,9 @@ class _FakeHass:
             path=lambda *parts: os.path.join(root, *parts)
         )
 
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
 
 class TestDiagnostics(TestCase):
     def setUp(self) -> None:

@@ -181,12 +181,14 @@ def test_enrich_topology_overlay_labels_legacy_devices(mock_hass) -> None:
     """H6745V3 (#135): agent clients get their agent, the rest the controller."""
     coordinator = _make_coordinator(mock_hass, _entry(), _client())
     legacy_devices = [
-        {"MACAddress": "AA:AA", "Port": "SSID1"},
-        {"MACAddress": "bb:bb", "Port": "SSID1"},
+        {"MACAddress": "AA:AA", "Port": "SSID1", "NetworkType": "WLAN"},
+        {"MACAddress": "bb:bb", "Port": "LAN1", "NetworkType": "LAN"},
     ]
     overlay = [
         {
             "MACAddress": "BB:BB",
+            "NetworkType": "WLAN",
+            "Port": "SSID2",
             "MeshNode": "ZTE:AGENT",
             "_MeshOverlay": True,
             "_ControllerNode": "ZTE:CTRL",
@@ -208,7 +210,29 @@ def test_enrich_topology_overlay_labels_legacy_devices(mock_hass) -> None:
         ("CC:CC", "ZTE:AGENT"),
     ]
     assert merged[0]["Port"] == "SSID1"
+    assert merged[0]["NetworkType"] == "WLAN"
+    assert (merged[1]["NetworkType"], merged[1]["Port"]) == ("WLAN", "SSID2")
     assert not any("_MeshOverlay" in d or "_ControllerNode" in d for d in merged)
+
+
+def test_enrich_topology_overlay_keeps_legacy_port_without_essid(mock_hass) -> None:
+    """An agent LAN client has no SSID, so it keeps the controller's port (#135)."""
+    coordinator = _make_coordinator(mock_hass, _entry(), _client())
+    legacy_devices = [{"MACAddress": "AA", "Port": "LAN1", "NetworkType": "LAN"}]
+    overlay = [
+        {
+            "MACAddress": "AA",
+            "NetworkType": "LAN",
+            "Port": "",
+            "MeshNode": "ZTE:AGENT",
+            "_MeshOverlay": True,
+            "_ControllerNode": "ZTE:CTRL",
+        }
+    ]
+
+    merged = coordinator._enrich_topology(overlay, legacy_devices)
+
+    assert (merged[0]["NetworkType"], merged[0]["Port"]) == ("LAN", "LAN1")
 
 
 @pytest.mark.asyncio
