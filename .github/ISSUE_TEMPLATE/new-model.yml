@@ -2,6 +2,7 @@ name: Router model support request
 description: Ask for a ZTE model that is not yet supported
 title: "[Model] "
 labels: ["model support"]
+type: Feature
 body:
   - type: input
     id: model
