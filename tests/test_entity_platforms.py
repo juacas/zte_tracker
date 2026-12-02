@@ -567,6 +567,69 @@ async def test_device_tracker_setup_respects_registration_flag(mock_hass) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("register_new", "pref_disable_new", "reenabled"),
+    [(True, False, True), (False, False, False), (True, True, False)],
+)
+async def test_device_tracker_setup_reenables_integration_disabled_trackers(
+    mock_hass, register_new, pref_disable_new, reenabled
+) -> None:
+    """HA 2026.11 disables new trackers; the registration switch overrides that."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="entry-1",
+        options={CONF_REGISTER_NEW_DEVICES: register_new},
+        pref_disable_new_entities=pref_disable_new,
+    )
+    coordinator = _coordinator(devices={})
+    coordinator.register_new_devices = register_new
+    mock_hass.data = {DOMAIN: {entry.entry_id: coordinator}}
+    device_registry = Mock()
+    device_registry.async_get_or_create.return_value = SimpleNamespace(
+        id="router-device-id", area_id=None
+    )
+    entity_registry = Mock()
+    entity_registry.entities = {
+        "device_tracker.by_ha": _registry_entity(
+            entity_id="device_tracker.by_ha",
+            unique_id="AA:BB",
+            disabled_by="integration",
+        ),
+        "device_tracker.by_user": _registry_entity(
+            entity_id="device_tracker.by_user",
+            unique_id="CC:DD",
+            disabled_by="user",
+        ),
+        "device_tracker.other_entry": _registry_entity(
+            entity_id="device_tracker.other_entry",
+            unique_id="EE:FF",
+            config_entry_id="entry-2",
+            disabled_by="integration",
+        ),
+    }
+    entity_registry.async_get_entity_id.return_value = None
+
+    with (
+        patch(
+            "custom_components.zte_tracker.device_tracker.dr.async_get",
+            return_value=device_registry,
+        ),
+        patch(
+            "custom_components.zte_tracker.device_tracker.er.async_get",
+            return_value=entity_registry,
+        ),
+    ):
+        await device_tracker.async_setup_entry(mock_hass, entry, _Collector().add_entities)
+
+    if reenabled:
+        entity_registry.async_update_entity.assert_called_once_with(
+            "device_tracker.by_ha", disabled_by=None
+        )
+    else:
+        entity_registry.async_update_entity.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_device_tracker_setup_recreates_registry_entities_offline_without_extra_writes(
     mock_hass,
 ) -> None:

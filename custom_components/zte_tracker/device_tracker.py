@@ -59,6 +59,22 @@ async def async_setup_entry(
     )
     area_id = router_device.area_id
 
+    # HA 2026.11 registers new trackers disabled by the integration. The
+    # register_new_devices switch is our policy, so undo that for this entry,
+    # unless the user turned off "Enable newly added entities" (same disabler);
+    # entities the user disabled keep disabled_by=user and stay off.
+    if coordinator.register_new_devices and not entry.pref_disable_new_entities:
+        for reg_entity in list(entity_registry.entities.values()):
+            if (
+                reg_entity.domain == "device_tracker"
+                and reg_entity.platform == DOMAIN
+                and reg_entity.config_entry_id == entry.entry_id
+                and reg_entity.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+            ):
+                entity_registry.async_update_entity(
+                    reg_entity.entity_id, disabled_by=None
+                )
+
     @callback
     def _async_add_entities():
         """Add device tracker entities for discovered devices."""
@@ -204,6 +220,9 @@ async def async_setup_entry(
 
 class ZteDeviceTrackerEntity(CoordinatorEntity, ScannerEntity):
     """Representation of a ZTE tracked device."""
+
+    # HA 2026.11 made ScannerEntity default to disabled; register_new_devices decides instead.
+    _attr_entity_registry_enabled_default = True
 
     def __init__(
         self,
