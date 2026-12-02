@@ -23,7 +23,7 @@ refresh:
 
 remove_tracked_entity:
   name: Remove Tracked Device Entity
-  description: Removes a tracked device entity by MAC address. If the device becomes orphaned, it will be removed as well.
+  description: "Remove a client's tracker and its device by MAC address, also a device left without its tracker. Refused while the router still lists the client and Register New Devices is on, since it would come back."
   fields:
     mac:
       name: MAC Address

@@ -110,7 +110,7 @@
     },
     "remove_tracked_entity": {
       "name": "Remove tracked device",
-      "description": "Remove a tracked device entity by MAC address.",
+      "description": "Remove a client's tracker and its device by MAC address, also a device left without its tracker. Refused while the router still lists the client and Register New Devices is on, since it would come back.",
       "fields": {
         "mac": {
           "name": "MAC Address",
