@@ -347,9 +347,34 @@ def _is_router_device(device: dr.DeviceEntry, entry_id: str) -> bool:
     return (DOMAIN, entry_id) in device.identifiers
 
 
-def _would_come_back(coordinator: Any, macs: set[str]) -> bool:
-    """Return True if the next poll would re-create a tracker for these MACs."""
-    return bool(coordinator.register_new_devices and macs & coordinator.last_scan_macs)
+def _would_come_back(coordinators: list[Any], macs: set[str]) -> bool:
+    """Return True if any router's next poll would re-create a tracker for these MACs."""
+    return any(
+        coordinator.register_new_devices and macs & coordinator.last_scan_macs
+        for coordinator in coordinators
+    )
+
+
+def _remove_client_device(
+    device_registry: dr.DeviceRegistry, device_id: str, entry_id: str | None
+) -> None:
+    """Remove a client device, or only detach this entry from a shared one.
+
+    HA 2026.11 gives every config entry its own device; older cores share one
+    device between integrations, and removing it would remove theirs too.
+    """
+    device = device_registry.async_get(device_id)
+    if device is None:
+        return
+    shared = getattr(device, "config_entries", set())
+    if (
+        not hasattr(device, "config_entry_id")
+        and entry_id in shared
+        and len(shared) > 1
+    ):
+        device_registry.async_update_device(device_id, remove_config_entry_id=entry_id)
+    else:
+        device_registry.async_remove_device(device_id)
 
 
 async def async_remove_tracked_entity(call: ServiceCall):
@@ -371,7 +396,7 @@ async def async_remove_tracked_entity(call: ServiceCall):
     canonical_mac = _normalize_mac(mac)
     macs = {canonical_mac.lower()}
     coordinators = _client_coordinators(hass)
-    if any(_would_come_back(coordinator, macs) for coordinator in coordinators):
+    if _would_come_back(coordinators, macs):
         raise HomeAssistantError(
             f"{canonical_mac} is still listed by the router, so it would be re-created."
             " Remove it after it leaves, or turn off Register New Devices first."
@@ -380,21 +405,18 @@ async def async_remove_tracked_entity(call: ServiceCall):
     entity_registry = er.async_get(hass)
     device_registry = dr.async_get(hass)
     removed = False
-    device_ids: set[str] = set()
+    device_entries: dict[str, str | None] = {}
 
     for entity_id, entity in list(entity_registry.entities.items()):
         if entity.domain != "device_tracker" or entity.platform != DOMAIN:
             continue
 
-        unique = entity.unique_id or ""
-        # Unique id format expected: <entry_id>_<MAC_WITH_UNDERSCORES> or just <MAC>
-        if "_" in unique:
-            mac_part = unique.split("_")[-1].replace("_", ":").upper()
-        else:
-            mac_part = unique
-        if mac_part == canonical_mac:
+        # The tracker unique_id is the MAC exactly as the router reported it.
+        if _normalize_mac(entity.unique_id or "") == canonical_mac:
             if entity.device_id:
-                device_ids.add(entity.device_id)
+                device_entries[entity.device_id] = getattr(
+                    entity, "config_entry_id", None
+                )
             entity_registry.async_remove(entity_id)
             _LOGGER.info(
                 "Removed tracked entity for MAC: %s (entity: %s)",
@@ -412,13 +434,13 @@ async def async_remove_tracked_entity(call: ServiceCall):
                 dr.CONNECTION_NETWORK_MAC,
                 canonical_mac.lower(),
             ) in device.connections and not _is_router_device(device, entry.entry_id):
-                device_ids.add(device.id)
+                device_entries[device.id] = entry.entry_id
 
-    for device_id in device_ids:
+    for device_id, entry_id in device_entries.items():
         if any(e.device_id == device_id for e in entity_registry.entities.values()):
             continue
         try:
-            device_registry.async_remove_device(device_id)
+            _remove_client_device(device_registry, device_id, entry_id)
         except Exception as ex:  # defensive: log but don't fail the service
             _LOGGER.debug("Failed removing device %s: %s", device_id, ex)
             continue
@@ -444,10 +466,10 @@ async def async_remove_config_entry_device(
         for kind, value in device_entry.connections
         if kind == dr.CONNECTION_NETWORK_MAC
     }
-    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if coordinator is not None:
-        if _would_come_back(coordinator, macs):
-            return False
+    coordinators = _client_coordinators(hass)
+    if _would_come_back(coordinators, macs):
+        return False
+    for coordinator in coordinators:
         coordinator.async_forget_devices(macs)
     return True
 
