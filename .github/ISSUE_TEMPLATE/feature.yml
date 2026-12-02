@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a new feature or improvement for routers that are already supported
+labels: ["enhancement"]
+type: Feature
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you would like, and why
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Router model and firmware version
+      description: The router you would use it with.

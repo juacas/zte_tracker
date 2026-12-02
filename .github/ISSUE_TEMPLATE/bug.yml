@@ -1,6 +1,7 @@
 name: Bug report
 description: Something misbehaves on a router that is already supported
 labels: ["bug"]
+type: Bug
 body:
   - type: input
     id: versions
