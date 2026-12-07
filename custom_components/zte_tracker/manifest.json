@@ -1,6 +1,7 @@
 {
   "domain": "zte_tracker",
   "name": "ZTE router tracker",
+  "categories": ["computers_network.routers_network"],
   "codeowners": ["@juacas","@lebdim"],
   "config_flow": true,
   "documentation": "https://github.com/juacas/zte_tracker",
