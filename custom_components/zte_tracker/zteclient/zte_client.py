@@ -89,7 +89,14 @@ _MODELS["H168A"] = {
     "lan_id_element": "OBJ_LOCALNETWORK_STATUS_ACCESSDEV_ID",
 }
 _MODELS["F6645P"] = _MODELS["F6640"]
-_MODELS["H3600P"] = _MODELS["H288A"]
+# H3600 V9 (Digi Spain, V9.0.0P12_DIGI): H288A endpoints, and the same
+# two-step mesh topology as H6745V3 (topo_lua.lua lists the nodes, each
+# agent's clients come from a second request, see _fetch_agent_clients).
+_MODELS["H3600P"] = {
+    **_MODELS["H288A"],
+    "topo_data_tag": "topo_lua.lua",
+    "topo_agent_clients": True,
+}
 _MODELS["H6645P"] = _MODELS["H288A"]
 # ZTE H3640: shares H288A's endpoints but the WAN data tag
 # wan_internetstatus_lua.lua&TypeUplink=2&pageType=1 is not served by
@@ -1167,6 +1174,32 @@ class zteClient:
                 )
         return None
 
+    @staticmethod
+    def mesh_agents(data: dict) -> list[dict[str, Any]]:
+        """The agent nodes of a ``topo_lua.lua`` answer, layer by layer.
+
+        H6745V3 sends each ``agentlayN`` as a list. H3600P sends it as a dict
+        keyed by instance, with ``MGET_INST_NUM`` next to the agents, like the
+        client sections::
+
+            "agentlay1": {"<inst>": {"MacAddr": ..., ...}, "MGET_INST_NUM": 1}
+        """
+        agents: list[dict[str, Any]] = []
+        for key in sorted(data):
+            if not key.startswith("agentlay"):
+                continue
+            layer = data[key]
+            if isinstance(layer, dict):
+                layer = list(layer.values())
+            if not isinstance(layer, list):
+                continue
+            agents.extend(
+                agent
+                for agent in layer
+                if isinstance(agent, dict) and agent.get("MacAddr")
+            )
+        return agents
+
     def _fetch_agent_clients(
         self, topo_tag: str, data: dict
     ) -> list[dict[str, Any]] | None:
@@ -1187,13 +1220,7 @@ class zteClient:
             controller.get("DeviceName") if isinstance(controller, dict) else None
         ) or "Controller"
 
-        agents = [
-            agent
-            for key in sorted(data)
-            if key.startswith("agentlay") and isinstance(data[key], list)
-            for agent in data[key]
-            if isinstance(agent, dict) and agent.get("MacAddr")
-        ]
+        agents = self.mesh_agents(data)
         if not agents:
             return None
 

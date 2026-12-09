@@ -65,7 +65,7 @@ For mesh setups (for example F6600P controller + H196A agent), enable **Mesh top
 - SSID names are filled in from the legacy WiFi endpoints. Devices on an agent inherit the SSID of controller devices with the same access type (band).
 - Each device tracker gets a `mesh_node` attribute with the node it connects through.
 - If topology is unavailable the integration falls back to the normal LAN and WiFi lists. After 3 consecutive failures topology is switched off for 5 minutes.
-- Verified only on the F6640 family (F6640, F6600P). Other models may not have the endpoint.
+- Verified on the F6640 family (F6640, F6600P), and on H6745V3 and H3600P, where each agent's clients come from a second request per agent. Other models may not have the endpoint.
 
 ## Support bundle and diagnostics
 
