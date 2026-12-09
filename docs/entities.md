@@ -48,7 +48,7 @@ VDSL/ADSL models such as the H2640 report these instead of the Ethernet WAN attr
 
 ## Connected devices sensor
 
-State: number of devices that are active now. Attributes: `num_devices` (the same number) and `devices`, a list of every known device as `MAC(name-ip)`.
+State: number of devices that are active now. Attributes: `num_devices` (the same number), `connected_devices`, the devices that are active now as `MAC(name-ip)`, and `devices`, a list of every known device in the same format, including disconnected ones until Home Assistant restarts.
 
 ## Cellular sensors
 

@@ -230,13 +230,17 @@ class ZteDeviceCountSensor(ZteBaseSensor):
         """Return the state attributes, including the list of detected devices."""
         data = self.coordinator.data or {}
         devices = data.get("devices", {})
-        device_list = [
-            f"{mac}({device.get('name', 'Unknown')}-{device.get('ip', '')})"
+        known = {
+            mac: f"{mac}({device.get('name', 'Unknown')}-{device.get('ip', '')})"
             for mac, device in devices.items()
+        }
+        connected = [
+            known[mac] for mac, device in devices.items() if device.get("active")
         ]
         return {
-            "devices": device_list,
-            "num_devices": len([d for d in devices.values() if d.get("active")]),
+            "devices": list(known.values()),
+            "connected_devices": connected,
+            "num_devices": len(connected),
         }
 
 

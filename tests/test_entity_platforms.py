@@ -185,6 +185,7 @@ async def test_sensor_setup_and_properties(mock_hass) -> None:
     assert count_sensor.native_value == 1
     assert count_sensor.extra_state_attributes == {
         "devices": ["AA:BB(Phone-10.0.0.2)", "CC:DD(Laptop-10.0.0.3)"],
+        "connected_devices": ["AA:BB(Phone-10.0.0.2)"],
         "num_devices": 1,
     }
 
