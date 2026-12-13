@@ -160,6 +160,7 @@ class _Router:
 
     agent_actions_in = staticmethod(_load_client().agent_actions_in)
     all_actions_in = staticmethod(_load_client().all_actions_in)
+    mesh_agents = staticmethod(_load_client().mesh_agents)
 
     def _agent_action_candidates(self):
         return ["GetPopData", "GetTopoData"]
@@ -326,6 +327,26 @@ class TestOpenIssues(BundleTest):
         self.assertNotIn("MESH.AGENT.1", json.dumps(probe))
         self.assertNotIn("parent_id_2", probe)
         self.assertNotIn("aa:bb:cc", json.dumps(probe).lower())
+
+    def test_agents_sent_as_a_dict_per_layer_are_counted(self):
+        """H3600P sends each agentlayN as a dict keyed by instance, not a list."""
+        nodes = {
+            "controllerData": {"MacAddr": "aa:bb:cc:00:00:01"},
+            "agentlay1": {
+                "a": {"MacAddr": "aa:bb:cc:00:00:02", "DeviceName": "agent"},
+                "MGET_INST_NUM": 1,
+            },
+            "agentlay2": {"MGET_INST_NUM": 0},
+        }
+        router = _Router(
+            {"topo_lua.lua": _Response(json.dumps(nodes), content_type="application/json")}
+        )
+        router.paths = {**PROFILES["H288A"], "topo_agent_clients": True}
+
+        probe = self.bundle(router)["topology_agent_clients"]
+
+        self.assertEqual(probe["agents"], 1)
+        self.assertIn("ParentID=aa:bb:cc:00:00:02&", "\n".join(router.urls))
 
     def test_agent_clients_probe_survives_a_non_object_topology_answer(self):
         router = _Router(

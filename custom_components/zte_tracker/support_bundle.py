@@ -306,13 +306,7 @@ def _probe_agent_clients(client: Any, bundle: dict[str, Any], deadline: float) -
         if not isinstance(data, dict):
             result["skipped"] = "not_a_dict"
             return
-        agents = [
-            agent
-            for key in sorted(data)
-            if key.startswith("agentlay") and isinstance(data[key], list)
-            for agent in data[key]
-            if isinstance(agent, dict) and agent.get("MacAddr")
-        ]
+        agents = client.mesh_agents(data)
         controller = data.get("controllerData")
     except Exception as err:  # noqa: BLE001 - one probe never loses the export
         result["skipped"] = type(err).__name__

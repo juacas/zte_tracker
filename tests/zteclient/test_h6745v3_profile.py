@@ -250,6 +250,60 @@ class TestH6745V3MeshTopology(TestCase):
             p = self.cls("192.168.1.1", "admin", "pw", model).paths
             self.assertFalse(p.get("topo_agent_clients"), model)
 
+    def test_h3600p_opts_into_agent_clients_and_keeps_h288a_endpoints(self):
+        p = self.cls("192.168.1.1", "admin", "pw", "H3600P").paths
+        h288a = self.cls("192.168.1.1", "admin", "pw", "H288A").paths
+        self.assertEqual(p["topo_data_tag"], "topo_lua.lua")
+        self.assertTrue(p["topo_agent_clients"])
+        self.assertEqual({k: p[k] for k in h288a}, h288a)
+        # The H3600P entry is its own dict, so H288A is not changed with it.
+        self.assertNotIn("topo_agent_clients", h288a)
+
+    def test_agent_layers_sent_as_dicts_are_read_too(self):
+        """H3600P: agentlayN is a dict keyed by instance with MGET_INST_NUM."""
+        nodes = {
+            "controllerData": {"instID": "MESH.CONTROLLER", "DeviceName": "ZTE:H3600"},
+            "agentlay1": {
+                "a": dict(TOPO_NODES["agentlay1"][0], DeviceName="ZTE:H3600"),
+                "MGET_INST_NUM": 1,
+            },
+            "agentlay2": {"MGET_INST_NUM": 0},
+        }
+        client = self._client("H3600P")
+        client.session.get.side_effect = [
+            _response(),
+            _response(json.dumps(nodes)),
+            _response(json.dumps(TOPO_AGENT_CLIENTS)),
+        ]
+
+        devices = client._try_topology()
+
+        urls = [c.args[0] for c in client.session.get.call_args_list]
+        self.assertIn(
+            "_tag=topo_lua.lua&ParentID=02:00:00:00:00:02&Action=GetPopData", urls[2]
+        )
+        self.assertEqual(
+            [(d["MACAddress"], d["MeshNode"]) for d in devices],
+            [("02:00:00:00:02:01", "ZTE:H3600"), ("02:00:00:00:01:01", "ZTE:H3600")],
+        )
+        self.assertEqual(client._topo_failures, 0)
+
+    def test_mesh_agents_skips_counters_and_entries_without_mac(self):
+        data = {
+            "controllerData": {"MacAddr": "02:00:00:00:00:01"},
+            "agentlay1": [{"MacAddr": "02:00:00:00:00:02"}, {"MacAddr": ""}],
+            "agentlay2": {
+                "b": {"MacAddr": "02:00:00:00:00:03"},
+                "c": "not-an-agent",
+                "MGET_INST_NUM": 2,
+            },
+            "agentlay3": None,
+        }
+        self.assertEqual(
+            [a["MacAddr"] for a in self.cls.mesh_agents(data)],
+            ["02:00:00:00:00:02", "02:00:00:00:00:03"],
+        )
+
     def test_view_then_nodes_then_each_agent(self):
         client = self._client()
         client.session.get.side_effect = [
