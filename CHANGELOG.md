@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v2.3.5
+
+- ci: stop the HA floor in test requirements from breaking pip resolution on 3.14 (#148)
+- chore: add brand images and a manifest category for the HACS action (#149)
+- chore: scale the brand logo to the size hassfest accepts (#150)
+- feat: add connected_devices attribute to the device count sensor (#147)
+- feat: mesh topology for H3600P (#151)
+
 ## v2.3.4
 
 - fix: don't abort LAN/WiFi fetch when the localNetStatus context request fails (#137) (#138)
