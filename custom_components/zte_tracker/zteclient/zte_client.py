@@ -110,6 +110,21 @@ _MODELS["H3640"] = {
     "tag_wan_status_data": "wan_internet_lua.lua&TypeUplink=2&pageType=1",
 }
 _MODELS["H6745"] = _MODELS["H288A"]
+# Orange Espana Livebox 7 (ZTE firmware). LAN + WiFi hosts come together from
+# the home-page data tag osp_home_lua.lua (node OBJ_ACCESSDEVEXT_ID), with no
+# menuView step: requesting localNetStatus makes this firmware drop the session.
+_MODELS["LIVEBOX7_ES"] = {
+    **_MODELS["H288A"],
+    "combined_devices_script": "osp_home_lua.lua",
+    "combined_id_element": "OBJ_ACCESSDEVEXT_ID",
+    "wlan_script": "osp_home_lua.lua",
+    "wlan_id_element": "OBJ_ACCESSDEVEXT_ID",
+    "lan_script": "osp_home_lua.lua",
+    "lan_id_element": "OBJ_ACCESSDEVEXT_ID",
+    "tag_wan_status_data": "wan_internetstatus_lua.lua&TypeUplink=2&pageType=1",
+    "skip_wan_and_details": True,
+    "default_scheme": "http",
+}
 _MODELS["E2631"] = _MODELS["E2631"]
 _MODELS["SR7410"] = _MODELS["E2631"]
 _MODELS["SR7110"] = _MODELS["E2631"]
@@ -713,8 +728,41 @@ class zteClient:
                 self.session = None
             self.login_data = None
 
+    def _get_combined_devices(self) -> list[dict[str, Any]] | None:
+        """Livebox 7 (ES): one request returns LAN and WiFi hosts."""
+        try:
+            if not self.session:
+                raise RuntimeError("Session not initialized")
+            tag = self.paths["combined_devices_script"]
+            url = f"{self.base_url}/?_type=menuData&_tag={tag}&_={self.get_guid()}"
+            r = self.session.get(url, verify=self.verify_ssl, timeout=15)
+            self.log_request(r)
+            r.raise_for_status()
+            if self._parse_response(r.text).findtext("IF_ERRORSTR") == "SessionTimeout":
+                # Load the home page like the browser does, then retry once.
+                self.session.get(f"{self.base_url}/", verify=self.verify_ssl, timeout=15)
+                r = self.session.get(
+                    f"{self.base_url}/?_type=menuData&_tag={tag}&_={self.get_guid()}",
+                    verify=self.verify_ssl,
+                    timeout=15,
+                )
+                self.log_request(r)
+                r.raise_for_status()
+            devices = self.parse_devices(r.text, self.paths["combined_id_element"], "WLAN")
+            for dev in devices:
+                if str(dev.get("Port", "")).upper().startswith("LAN"):
+                    dev["NetworkType"] = "LAN"
+            self.statusmsg = "OK"
+            return devices
+        except Exception as e:
+            self.statusmsg = f"Failed to get devices: {e}"
+            _LOGGER.error(self.statusmsg)
+            return None
+
     def get_devices_response(self) -> list[dict[str, Any]] | None:
         """Get the list of devices with connection reuse optimization."""
+        if self.paths.get("combined_devices_script"):
+            return self._get_combined_devices()
         try:
             lan_devices = self.get_lan_devices()
             wifi_devices = self.get_wifi_devices()
@@ -1366,6 +1414,8 @@ class zteClient:
 
     def get_router_details(self) -> dict[str, Any] | None:
         """Get router details."""
+        if self.paths.get("skip_wan_and_details"):
+            return {}
         if not getattr(self, "query_router_details", True):
             _LOGGER.debug("Router details query disabled by client flag")
             return {}
@@ -2044,6 +2094,8 @@ class zteClient:
 
     def get_wan_status(self) -> dict[str, Any]:
         """Fetch WAN status and return relevant attributes."""
+        if self.paths.get("skip_wan_and_details"):
+            return {}
         if not getattr(self, "query_wan_status", True):
             _LOGGER.debug("WAN status query disabled by client flag")
             return {}
