@@ -240,6 +240,93 @@ def test_logout_handles_success_and_failure() -> None:
     assert client.login_data is None
 
 
+def _logged_in_client(*logout_answers) -> tuple[zteClient, MagicMock]:
+    client = _make_client("F6600P")
+    session = MagicMock()
+    session.get.return_value = _response(
+        json_data={"lockingTime": 0, "sess_token": "fresh"}
+    )
+    session.post.side_effect = list(logout_answers)
+    client.session = session
+    client.login_data = {"login_need_refresh": True}
+    return client, session
+
+
+def test_logout_retries_with_fresh_token_when_refused() -> None:
+    """need_refresh:false means the session is still open, so retry once with a token (#155)."""
+    client, session = _logged_in_client(
+        _response(json_data={"need_refresh": False}),
+        _response(json_data={"need_refresh": True}),
+    )
+
+    client.logout()
+
+    assert [call.kwargs["data"] for call in session.post.call_args_list] == [
+        {"IF_LogOff": "1"},
+        {"IF_LogOff": "1", "_sessionTOKEN": "fresh"},
+    ]
+    session.close.assert_called_once()
+    assert client.session is None
+    assert client.login_data is None
+
+
+@pytest.mark.parametrize("answer", [{"need_refresh": True}, {}, [], None])
+def test_logout_sends_nothing_extra_unless_refused(answer) -> None:
+    """Routers that accept the plain logout must see the same single request as before."""
+    response = _response(json_data=answer)
+    if answer is None:
+        response.json = Mock(side_effect=ValueError("not json"))
+    client, session = _logged_in_client(response)
+
+    client.logout()
+
+    session.post.assert_called_once()
+    session.get.assert_not_called()
+    assert client.session is None
+
+
+@pytest.mark.parametrize("failure", ["token", "post", "still_refused"])
+def test_logout_retry_failure_still_clears_state(failure, caplog) -> None:
+    """A failed retry must stay quiet, stop after one try and drop the local session."""
+    second = {
+        "token": _response(json_data={"need_refresh": True}),
+        "post": requests.exceptions.Timeout("slow"),
+        "still_refused": _response(json_data={"need_refresh": False}),
+    }[failure]
+    client, session = _logged_in_client(
+        _response(json_data={"need_refresh": False}), second
+    )
+    if failure == "token":
+        session.get.return_value = _response(json_data={"lockingTime": 1})
+
+    client.logout()
+
+    session.get.assert_called_once()
+    assert session.post.call_count == (1 if failure == "token" else 2)
+    assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+    session.close.assert_called_once()
+    assert client.session is None
+    assert client.login_data is None
+
+
+def test_logout_retry_leaves_a_newer_session_alone() -> None:
+    """A resume during a slow logout logs in again; the retry must not end that session."""
+    client, session = _logged_in_client()
+    newer = MagicMock()
+
+    def _slow_logout(*args, **kwargs):
+        client.session = newer
+        return _response(json_data={"need_refresh": False})
+
+    session.post.side_effect = _slow_logout
+
+    client.logout()
+
+    session.post.assert_called_once()
+    newer.get.assert_not_called()
+    newer.post.assert_not_called()
+
+
 def test_get_devices_response_combines_sources_and_handles_errors() -> None:
     """Device aggregation should merge LAN and WLAN results safely."""
     client = _make_client()
