@@ -17,3 +17,5 @@ requests
 
 # Dependencias para pruebas de integración
 pytest-homeassistant-custom-component
+# habluetooth 10 dropped recover_adapter, which the plugin above still patches.
+habluetooth<10; python_version >= "3.14"
