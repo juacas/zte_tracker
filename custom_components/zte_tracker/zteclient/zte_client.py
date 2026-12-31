@@ -661,7 +661,7 @@ class zteClient:
         self.guid += 1
         return guid
 
-    def get_session_token(self) -> str:
+    def get_session_token(self, timeout: int = 10) -> str:
         """Get session token from router."""
         if not self.session:
             raise RuntimeError("Session not initialized")
@@ -669,7 +669,7 @@ class zteClient:
         r = self.session.get(
             f"{self.base_url}/?_type=loginData&_tag=login_entry",
             verify=self.verify_ssl,
-            timeout=10,
+            timeout=timeout,
         )
         self.log_request(r)
         r.raise_for_status()
@@ -695,7 +695,8 @@ class zteClient:
                 _LOGGER.debug("Logged out successfully (goform)")
                 return
 
-            r = self.session.post(
+            session = self.session
+            r = session.post(
                 f"{self.base_url}?_type=loginData&_tag=logout_entry",
                 data={"IF_LogOff": "1"},
                 verify=self.verify_ssl,
@@ -703,6 +704,9 @@ class zteClient:
             )
             self.log_request(r)
             r.raise_for_status()
+            if self._logout_refused(r) and not self._logout_with_token(session):
+                _LOGGER.debug("Router kept the session open after logout")
+                return
             _LOGGER.debug("Logged out successfully")
 
         except Exception as e:
@@ -712,6 +716,37 @@ class zteClient:
                 self.session.close()
                 self.session = None
             self.login_data = None
+
+    @staticmethod
+    def _logout_refused(response: requests.Response) -> bool:
+        """Return True only when the router explicitly says the session is still open."""
+        try:
+            answer = response.json()
+        except ValueError:
+            return False
+        return isinstance(answer, dict) and answer.get("need_refresh") is False
+
+    def _logout_with_token(self, session: Session) -> bool:
+        """Retry a refused logout with a fresh session token (#155)."""
+        # A resume during a slow logout may have logged in again; leave that session alone.
+        if self.session is not session:
+            return False
+        try:
+            r = session.post(
+                f"{self.base_url}/?_type=loginData&_tag=logout_entry",
+                data={
+                    "IF_LogOff": "1",
+                    "_sessionTOKEN": self.get_session_token(timeout=5),
+                },
+                verify=self.verify_ssl,
+                timeout=5,
+            )
+            self.log_request(r)
+            r.raise_for_status()
+            return not self._logout_refused(r)
+        except Exception as e:
+            _LOGGER.debug("Logout retry with session token failed: %s", e)
+            return False
 
     def get_devices_response(self) -> list[dict[str, Any]] | None:
         """Get the list of devices with connection reuse optimization."""
